@@ -5,6 +5,8 @@ const state = {
   customRules: [],
   activeHostDetail: null,
   activeHostHours: 24,
+  hostFilter: "all",
+  chartSeq: 0,
 };
 
 const SEV_NAMES = {
@@ -66,7 +68,25 @@ function fmtUnix(ts) {
 }
 
 function applyTheme(theme) {
-  document.documentElement.setAttribute("data-theme", theme === "light" ? "light" : "dark");
+  const normalized = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", normalized);
+  const sel = document.getElementById("panel_theme");
+  if (sel) sel.value = normalized;
+}
+
+async function toggleThemeQuick() {
+  const current = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  const next = current === "dark" ? "light" : "dark";
+  applyTheme(next);
+  if (state.settings) state.settings.theme = next;
+  try {
+    await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ theme: next }),
+    });
+  } catch {
+    // Keep visual toggle even if offline/preview
+  }
 }
 
 // ---------- Navigation ----------
@@ -113,17 +133,37 @@ function setupNavigation() {
       document.getElementById(el.dataset.close).classList.add("hidden");
     });
   });
+
+  document.querySelectorAll("#hostFilterPills .filter-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.hostFilter = btn.dataset.filter || "all";
+      document.querySelectorAll("#hostFilterPills .filter-pill").forEach((b) => b.classList.toggle("active", b === btn));
+      if (state.dashboard) renderHostsTable(state.dashboard.hosts || []);
+    });
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const openModals = Array.from(document.querySelectorAll(".modal:not(.hidden)"));
+    if (openModals.length) {
+      openModals[openModals.length - 1].classList.add("hidden");
+    }
+  });
 }
 
 // ---------- Dashboard ----------
 
 async function loadDashboard(forceRefresh = false) {
+  const refreshBtn = document.getElementById("refreshBtn");
+  if (forceRefresh && refreshBtn) refreshBtn.classList.add("spinning");
   try {
     const data = await api(`/api/dashboard${forceRefresh ? "?refresh=true" : ""}`);
     state.dashboard = data;
     renderDashboard(data);
   } catch (err) {
     toast(`Ошибка загрузки дашборда: ${err.message}`, "error");
+  } finally {
+    if (forceRefresh && refreshBtn) refreshBtn.classList.remove("spinning");
   }
 }
 
@@ -137,7 +177,7 @@ function meterHtml(value, warn = 80, crit = 95) {
   return `
     <div class="meter">
       <div class="meter-bar"><div class="meter-fill ${cls}" style="width:${w}%"></div></div>
-      <span>${v.toFixed(1)}%</span>
+      <span class="meter-val">${v.toFixed(1)}%</span>
     </div>`;
 }
 
@@ -185,18 +225,54 @@ function renderDashboard(data) {
   document.getElementById("kpiTriggers").textContent = (data.triggers || []).length;
   document.getElementById("kpiAlerts").textContent = (data.active_alerts || []).length;
 
+  const availMeta = document.getElementById("kpiAvailabilityPct");
+  if (availMeta) {
+    if (!hosts.length) {
+      availMeta.textContent = "Нет хостов";
+    } else if (downCount === 0 && upCount === hosts.length) {
+      availMeta.textContent = "100% — все онлайн";
+    } else {
+      const pct = Math.round((upCount / hosts.length) * 100);
+      availMeta.textContent = `${pct}% доступность`;
+    }
+  }
+
   renderHostsTable(hosts);
   renderTriggersTable(data.triggers || []);
 }
 
+function hostMatchesFilter(h, s) {
+  const f = state.hostFilter || "all";
+  if (f === "all") return true;
+  if (f === "up") return h.availability_status === "up";
+  if (f === "down") return h.availability_status === "down";
+  if (f === "alert") {
+    if (h.availability_status === "down") return true;
+    const ov = h.override || {};
+    const cpuW = ov.cpu_warn ?? s.cpu_warn ?? 80;
+    const ramW = ov.ram_warn ?? s.ram_warn ?? 85;
+    const diskW = ov.disk_warn ?? s.disk_warn ?? 85;
+    return (
+      (h.cpu_pct !== null && h.cpu_pct !== undefined && h.cpu_pct >= cpuW) ||
+      (h.ram_pct !== null && h.ram_pct !== undefined && h.ram_pct >= ramW) ||
+      (h.max_disk_pct !== null && h.max_disk_pct !== undefined && h.max_disk_pct >= diskW)
+    );
+  }
+  return true;
+}
+
 function renderHostsTable(hosts) {
   const query = (document.getElementById("hostSearch").value || "").trim().toLowerCase();
-  const filtered = query
-    ? hosts.filter((h) =>
-        (h.name || "").toLowerCase().includes(query) ||
-        (h.ip || "").toLowerCase().includes(query)
-      )
-    : hosts;
+  const s = state.settings || {};
+
+  const filtered = hosts.filter((h) => {
+    if (!hostMatchesFilter(h, s)) return false;
+    if (!query) return true;
+    return (
+      (h.name || "").toLowerCase().includes(query) ||
+      (h.ip || "").toLowerCase().includes(query)
+    );
+  });
 
   const tbody = document.getElementById("hostsTableBody");
   if (!filtered.length) {
@@ -204,7 +280,6 @@ function renderHostsTable(hosts) {
     return;
   }
 
-  const s = state.settings || {};
   tbody.innerHTML = filtered
     .map((h) => {
       const ov = h.override || {};
@@ -217,18 +292,26 @@ function renderHostsTable(hosts) {
       const extraBadges = [
         h.has_override ? `<span class="badge info">Override</span>` : "",
         h.muted ? `<span class="badge warn">Muted</span>` : "",
-      ].join(" ");
+      ].filter(Boolean).join(" ");
 
       return `<tr class="host-row-clickable" onclick="openHostDetail('${esc(h.hostid)}')">
         <td>${statusBadge}</td>
-        <td><strong>${esc(h.name)}</strong> ${extraBadges}</td>
+        <td>
+          <span class="host-name-cell">
+            <strong>${esc(h.name)}</strong>
+            ${extraBadges}
+            <span class="row-chevron" aria-hidden="true">›</span>
+          </span>
+        </td>
         <td><code>${esc(h.ip || "—")}</code></td>
         <td>${meterHtml(h.cpu_pct, ov.cpu_warn ?? s.cpu_warn ?? 80, ov.cpu_crit ?? s.cpu_crit ?? 95)}</td>
         <td>${meterHtml(h.ram_pct, ov.ram_warn ?? s.ram_warn ?? 85, ov.ram_crit ?? s.ram_crit ?? 95)}</td>
         <td>${meterHtml(h.max_disk_pct, ov.disk_warn ?? s.disk_warn ?? 85, ov.disk_crit ?? s.disk_crit ?? 95)}</td>
-        <td onclick="event.stopPropagation()">
-          <button class="btn btn-secondary btn-sm" onclick="openOverrideModal('${esc(h.hostid)}', '${esc(h.name)}')">Пороги</button>
-          <button class="btn btn-secondary btn-sm" onclick="openMuteModal('host', '${esc(h.hostid)}', '${esc(h.name)}')">Mute</button>
+        <td class="col-actions" onclick="event.stopPropagation()">
+          <span class="row-actions">
+            <button class="btn btn-secondary btn-sm" onclick="openOverrideModal('${esc(h.hostid)}', '${esc(h.name)}')">Пороги</button>
+            <button class="btn btn-secondary btn-sm" onclick="openMuteModal('host', '${esc(h.hostid)}', '${esc(h.name)}')">Mute</button>
+          </span>
         </td>
       </tr>`;
     })
@@ -247,9 +330,9 @@ function renderTriggersTable(triggers) {
       const cls = prio >= 4 ? "crit" : prio >= 2 ? "warn" : "info";
       return `<tr>
         <td><span class="badge ${cls}">${esc(SEV_NAMES[prio] || prio)}</span></td>
-        <td>${esc(t.host_name)}</td>
+        <td><strong>${esc(t.host_name)}</strong></td>
         <td>${esc(t.description)}</td>
-        <td>${fmtUnix(t.lastchange)}</td>
+        <td class="muted">${fmtUnix(t.lastchange)}</td>
       </tr>`;
     })
     .join("");
@@ -693,7 +776,7 @@ async function loadOverrides() {
           <td>${fmtPair(o.ram_warn, o.ram_crit)}</td>
           <td>${fmtPair(o.disk_warn, o.disk_crit)}</td>
           <td>${esc(o.note || "—")}</td>
-          <td>
+          <td class="col-actions">
             <button class="btn btn-secondary btn-sm" onclick="openOverrideModal('${esc(o.hostid)}', '${esc(o.host_name || o.hostid)}')">Изменить</button>
           </td>
         </tr>`
@@ -731,7 +814,7 @@ async function loadCustomRules() {
           <td><code>${fmtCond(r)}</code></td>
           <td><span class="badge ${r.severity === "critical" ? "crit" : "warn"}">${esc(r.severity)}</span></td>
           <td class="muted">${esc(r.message_template || "—")}</td>
-          <td>
+          <td class="col-actions">
             <button class="btn btn-secondary btn-sm" onclick="openCustomRuleModal(${r.id})">Изменить</button>
           </td>
         </tr>`
@@ -847,18 +930,19 @@ function buildLineChartSvg(points, unit, color, forceMax100 = false) {
   if (!points || points.length < 2) {
     return `<div class="chart-empty">Недостаточно данных за выбранный период</div>`;
   }
+  const gradId = `grad-chart-${++state.chartSeq}`;
   const vals = points.map((p) => Number(p.v));
   const minVal = Math.min(...vals);
   const maxValRaw = Math.max(...vals);
   const yMin = forceMax100 ? 0 : Math.min(0, minVal);
-  const yMax = forceMax100 ? 100 : (maxValRaw === yMin ? yMin + 1 : maxValRaw * 1.1);
+  const yMax = forceMax100 ? 100 : (maxValRaw === yMin ? yMin + 1 : maxValRaw * 1.15);
 
-  const w = 360;
-  const h = 130;
-  const padL = 34;
-  const padR = 8;
-  const padT = 8;
-  const padB = 20;
+  const w = 420;
+  const h = 148;
+  const padL = 42;
+  const padR = 12;
+  const padT = 12;
+  const padB = 24;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
@@ -874,38 +958,58 @@ function buildLineChartSvg(points, unit, color, forceMax100 = false) {
     points.map((p) => `L ${xOf(p.t).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(" ") +
     ` L ${xOf(points[points.length - 1].t).toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
 
+  const last = points[points.length - 1];
+  const lx = xOf(last.t).toFixed(1);
+  const ly = yOf(last.v).toFixed(1);
+
   const midY = padT + plotH / 2;
   const midVal = (yMin + yMax) / 2;
   const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const fmtAxis = (val) => (yMax <= 10 ? val.toFixed(1) : val.toFixed(0));
 
   return `
-    <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
+      <defs>
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${color}" stop-opacity="0.32"/>
+          <stop offset="100%" stop-color="${color}" stop-opacity="0.0"/>
+        </linearGradient>
+      </defs>
       <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
       <line x1="${padL}" y1="${midY}" x2="${w - padR}" y2="${midY}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
-      <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="var(--border)" stroke-width="1"/>
-      <path d="${areaPath}" fill="${color}" fill-opacity="0.16"/>
-      <polyline points="${linePoints}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-      <text x="${padL - 4}" y="${padT + 9}" text-anchor="end" font-size="9" fill="var(--text-muted)">${yMax.toFixed(0)}${unit}</text>
-      <text x="${padL - 4}" y="${midY + 3}" text-anchor="end" font-size="9" fill="var(--text-muted)">${midVal.toFixed(0)}${unit}</text>
-      <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" font-size="9" fill="var(--text-muted)">${yMin.toFixed(0)}${unit}</text>
-      <text x="${padL}" y="${h - 4}" text-anchor="start" font-size="9" fill="var(--text-muted)">${fmtTime(tMin)}</text>
-      <text x="${w - padR}" y="${h - 4}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtTime(tMax)}</text>
+      <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="var(--border-strong)" stroke-width="1"/>
+      <path d="${areaPath}" fill="url(#${gradId})"/>
+      <polyline points="${linePoints}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${lx}" cy="${ly}" r="6" fill="${color}" fill-opacity="0.22"/>
+      <circle cx="${lx}" cy="${ly}" r="3.2" fill="${color}" stroke="var(--bg-elevated)" stroke-width="1.5"/>
+      <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(yMax)}${unit}</text>
+      <text x="${padL - 6}" y="${midY + 3.5}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(midVal)}${unit}</text>
+      <text x="${padL - 6}" y="${padT + plotH + 3}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(yMin)}${unit}</text>
+      <text x="${padL}" y="${h - 6}" text-anchor="start" font-size="10.5" fill="var(--text-muted)">${fmtTime(tMin)}</text>
+      <text x="${padL + plotW / 2}" y="${h - 6}" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">${fmtTime(Math.round((tMin + tMax) / 2))}</text>
+      <text x="${w - padR}" y="${h - 6}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtTime(tMax)}</text>
     </svg>`;
 }
 
 function chartCardHtml(title, points, unit, color, forceMax100 = false) {
   let statsHtml = "нет данных";
+  let currentBadge = "";
   if (points && points.length) {
     const vals = points.map((p) => Number(p.v));
     const min = Math.min(...vals);
     const max = Math.max(...vals);
     const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const latest = vals[vals.length - 1];
     statsHtml = `min ${min.toFixed(1)} · avg ${avg.toFixed(1)} · max ${max.toFixed(1)}${unit}`;
+    currentBadge = `<span class="chart-current" style="color:${color}">${latest.toFixed(1)}${unit}</span>`;
   }
   return `
     <div class="chart-card">
       <div class="chart-header">
-        <span class="chart-title">${esc(title)}</span>
+        <span class="chart-title-wrap">
+          <span class="chart-title">${esc(title)}</span>
+          ${currentBadge}
+        </span>
         <span class="chart-stats">${esc(statsHtml)}</span>
       </div>
       ${buildLineChartSvg(points, unit, color, forceMax100)}
@@ -972,11 +1076,11 @@ function renderHostDetail(d) {
       </div>
       <div class="hd-kpi">
         <div class="hd-kpi-label">Load Avg (1/5/15m)</div>
-        <div class="hd-kpi-value" style="font-size:17px">${esc(loadSub)}</div>
+        <div class="hd-kpi-value" style="font-size:18px">${esc(loadSub)}</div>
       </div>
       <div class="hd-kpi">
         <div class="hd-kpi-label">Uptime</div>
-        <div class="hd-kpi-value" style="font-size:17px">${esc(fmtUptime(sum.uptime_sec))}</div>
+        <div class="hd-kpi-value" style="font-size:18px">${esc(fmtUptime(sum.uptime_sec))}</div>
         <div class="hd-kpi-sub">${sum.agent_version ? `Agent ${esc(sum.agent_version)}` : ""}</div>
       </div>
     </div>`;
@@ -984,7 +1088,7 @@ function renderHostDetail(d) {
   const chartsHtml = `
     <div class="hd-charts-grid">
       ${chartCardHtml("CPU (%)", d.charts?.cpu, "%", "#3b82f6", true)}
-      ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#22c55e", true)}
+      ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#10b981", true)}
       ${d.charts?.load?.length ? chartCardHtml("Load Avg (1m)", d.charts.load, "", "#f59e0b", false) : ""}
     </div>`;
 
@@ -1017,7 +1121,7 @@ function renderHostDetail(d) {
             return `<tr>
               <td><span class="badge ${cls}">${esc(SEV_NAMES[prio] || prio)}</span></td>
               <td>${esc(t.description)}</td>
-              <td>${fmtUnix(t.lastchange)}</td>
+              <td class="muted">${fmtUnix(t.lastchange)}</td>
             </tr>`;
           }).join("")}
         </tbody>
@@ -1046,7 +1150,11 @@ function renderHostDetail(d) {
   if (sum.uname) sysInfoLines.push(`<div><strong>Ядро / uname:</strong> <code>${esc(sum.uname)}</code></div>`);
   if (d.error) sysInfoLines.push(`<div class="text-crit"><strong>Ошибка агента:</strong> ${esc(d.error)}</div>`);
   const sysInfoHtml = sysInfoLines.length
-    ? `<div class="hd-section"><h4>Системная информация</h4>${sysInfoLines.join("")}</div>`
+    ? `<div class="hd-section"><h4>Системная информация</h4><div class="sys-info-list">${sysInfoLines.join("")}</div></div>`
+    : "";
+
+  const secondaryGrid = (ifacesHtml || sysInfoHtml)
+    ? (ifacesHtml && sysInfoHtml ? `<div class="hd-two-col">${ifacesHtml}${sysInfoHtml}</div>` : `${ifacesHtml}${sysInfoHtml}`)
     : "";
 
   const metrics = d.metrics || [];
@@ -1077,8 +1185,7 @@ function renderHostDetail(d) {
       <h4>Активные триггеры (${triggers.length})</h4>
       ${triggersHtml}
     </div>
-    ${ifacesHtml}
-    ${sysInfoHtml}
+    ${secondaryGrid}
     ${metricsHtml}
   `;
 }
@@ -1097,6 +1204,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
+  document.getElementById("themeToggleBtn").addEventListener("click", toggleThemeQuick);
   document.getElementById("refreshBtn").addEventListener("click", () => loadDashboard(true));
   document.getElementById("refreshHistoryBtn").addEventListener("click", () => loadHistory());
   document.getElementById("globalMuteBtn").addEventListener("click", () => openMuteModal("all"));
