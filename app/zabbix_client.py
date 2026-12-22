@@ -148,7 +148,7 @@ class ZabbixClient:
                     ]
                 },
                 "searchByAny": True,
-                "filter": {"status": "0"},
+                "filter": {"status": "0", "state": "0"},
             },
         ) or []
 
@@ -329,7 +329,7 @@ class ZabbixClient:
             {
                 "output": ["itemid", "name", "key_", "lastvalue", "units", "value_type", "lastclock"],
                 "hostids": [str(hostid)],
-                "filter": {"status": "0"},
+                "filter": {"status": "0", "state": "0"},
             },
         ) or []
 
