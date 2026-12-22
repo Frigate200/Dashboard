@@ -34,6 +34,8 @@ class AlertEngine:
         self._last_tg_token: str = ""
         # In-memory sparkline history: hostid -> {"cpu": deque, "ram": deque}
         self._history: Dict[str, Dict[str, deque]] = {}
+        # Fleet-wide average history for the overview charts
+        self._overview: deque = deque(maxlen=120)
 
         # In-memory dashboard cache
         self.last_snapshot: Dict[str, Any] = {
@@ -182,6 +184,7 @@ class AlertEngine:
                 s for s in active_states.values() if s.get("status") == "firing"
             ],
             "mutes": mutes,
+            "overview": list(self._overview),
             "engine_status": self.last_poll_status,
             "engine_error": self.last_poll_error,
         }
@@ -269,6 +272,14 @@ class AlertEngine:
         for hid in list(self._history.keys()):
             if hid not in seen:
                 del self._history[hid]
+        cpus = [h["cpu_pct"] for h in hosts if h.get("cpu_pct") is not None]
+        rams = [h["ram_pct"] for h in hosts if h.get("ram_pct") is not None]
+        if cpus or rams:
+            self._overview.append({
+                "t": int(time.time()),
+                "cpu": round(sum(cpus) / len(cpus), 1) if cpus else None,
+                "ram": round(sum(rams) / len(rams), 1) if rams else None,
+            })
 
     async def _evaluate_and_notify(
         self,

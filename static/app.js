@@ -97,6 +97,8 @@ function setupNavigation() {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.tab;
       document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      const titleEl = document.getElementById("pageTitle");
+      if (titleEl) titleEl.textContent = btn.querySelector("span")?.textContent || "";
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
       if (tab === "settings") {
         loadSettings();
@@ -238,8 +240,19 @@ function renderDashboard(data) {
     }
   }
 
+  renderOverview(data.overview || []);
   renderHostsTable(hosts);
   renderTriggersTable(data.triggers || []);
+}
+
+function renderOverview(items) {
+  const grid = document.getElementById("overviewGrid");
+  if (!grid) return;
+  const cpu = items.filter((p) => p.cpu !== null && p.cpu !== undefined).map((p) => ({ t: p.t, v: p.cpu }));
+  const ram = items.filter((p) => p.ram !== null && p.ram !== undefined).map((p) => ({ t: p.t, v: p.ram }));
+  grid.innerHTML =
+    chartCardHtml("Средняя загрузка CPU по всем хостам", cpu, "%", "#3b82f6", true) +
+    chartCardHtml("Среднее использование RAM по всем хостам", ram, "%", "#10b981", true);
 }
 
 function hostMatchesFilter(h, s) {
