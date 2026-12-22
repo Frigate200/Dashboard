@@ -339,6 +339,9 @@ class ZabbixClient:
         ram_util_item: Optional[Dict[str, Any]] = None
         ram_pavail_item: Optional[Dict[str, Any]] = None
         load_1_item: Optional[Dict[str, Any]] = None
+        disk_io_chart_item: Optional[Dict[str, Any]] = None
+        disk_io_chart_invert: bool = False
+        disk_io_chart_label: str = ""
 
         summary: Dict[str, Any] = {
             "cpu_pct": None,
@@ -350,6 +353,7 @@ class ZabbixClient:
             "load_5": None,
             "load_15": None,
             "cpu_queue": None,
+            "disk_io_pct": None,
             "uptime_sec": None,
             "agent_ping": None,
             "agent_version": "",
@@ -358,8 +362,20 @@ class ZabbixClient:
             "hostname": "",
         }
         disks_map: Dict[str, Dict[str, Any]] = {}
+        disk_io_map: Dict[str, Dict[str, Any]] = {}
         net_map: Dict[str, Dict[str, Any]] = {}
         all_numeric_metrics: List[Dict[str, Any]] = []
+
+        def _get_disk_io(dev: str) -> Dict[str, Any]:
+            if dev not in disk_io_map:
+                disk_io_map[dev] = {
+                    "device": dev,
+                    "util_pct": None,
+                    "read_bps": None,
+                    "write_bps": None,
+                    "queue": None,
+                }
+            return disk_io_map[dev]
 
         for item in items:
             key = item.get("key_") or ""
@@ -436,6 +452,48 @@ class ZabbixClient:
                         d["used_bytes"] = max(0.0, val)
                     elif ",total]" in key:
                         d["total_bytes"] = max(0.0, val)
+            elif key.startswith("vfs.dev.") and val is not None:
+                dev = _extract_mount(key)
+                dio = _get_disk_io(dev)
+                if key.startswith("vfs.dev.util["):
+                    dio["util_pct"] = round(max(0.0, min(100.0, val)), 1)
+                    if disk_io_chart_item is None:
+                        disk_io_chart_item = item
+                        disk_io_chart_invert = False
+                        disk_io_chart_label = dev
+                elif key.startswith("vfs.dev.queue_size["):
+                    dio["queue"] = round(val, 2)
+                elif key.startswith("vfs.dev.read.rate["):
+                    # read.rate can be ops/s; still display if bytes not present
+                    if dio["read_bps"] is None:
+                        dio["read_bps"] = round(val, 1)
+                elif key.startswith("vfs.dev.write.rate["):
+                    if dio["write_bps"] is None:
+                        dio["write_bps"] = round(val, 1)
+            elif ("\\PhysicalDisk(" in key or "\\LogicalDisk(" in key) and val is not None:
+                m_dev = re.search(r"\\(?:Physical|Logical)Disk\(([^)]+)\)\\([^\",]+)", key)
+                if m_dev:
+                    dev = m_dev.group(1).strip()
+                    counter = m_dev.group(2).strip().lower()
+                    dio = _get_disk_io(dev)
+                    if "% disk time" in counter:
+                        dio["util_pct"] = round(max(0.0, min(100.0, val)), 1)
+                        if disk_io_chart_item is None or dev == "_Total":
+                            disk_io_chart_item = item
+                            disk_io_chart_invert = False
+                            disk_io_chart_label = dev
+                    elif "% idle time" in counter and dio["util_pct"] is None:
+                        dio["util_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
+                        if disk_io_chart_item is None or dev == "_Total":
+                            disk_io_chart_item = item
+                            disk_io_chart_invert = True
+                            disk_io_chart_label = dev
+                    elif "disk read bytes/sec" in counter:
+                        dio["read_bps"] = round(max(0.0, val), 1)
+                    elif "disk write bytes/sec" in counter:
+                        dio["write_bps"] = round(max(0.0, val), 1)
+                    elif "current disk queue length" in counter:
+                        dio["queue"] = round(max(0.0, val), 2)
             elif key.startswith("net.if.in[") or key.startswith("net.if.out["):
                 if val is not None:
                     if_name = _extract_mount(key)
@@ -475,9 +533,18 @@ class ZabbixClient:
             disks.append(d)
         disks.sort(key=lambda x: x["used_pct"] if x["used_pct"] is not None else -1.0, reverse=True)
 
+        # Sort disk I/O devices (put non-_Total first, busiest at top)
+        disk_io_list = sorted(
+            disk_io_map.values(),
+            key=lambda x: (1 if x["device"] == "_Total" else 0, -(x["util_pct"] if x["util_pct"] is not None else -1.0), x["device"]),
+        )
+        util_vals = [d["util_pct"] for d in disk_io_list if d["util_pct"] is not None]
+        if util_vals:
+            summary["disk_io_pct"] = max(util_vals)
+
         # Fetch time-series history for charts
         time_from = int(time.time()) - hours * 3600
-        charts: Dict[str, List[Dict[str, Any]]] = {"cpu": [], "ram": [], "load": []}
+        charts: Dict[str, Any] = {"cpu": [], "ram": [], "load": [], "disk_io": [], "disk_io_label": disk_io_chart_label}
 
         if cpu_item:
             charts["cpu"] = await self._fetch_history_series(cpu_item, time_from)
@@ -493,6 +560,13 @@ class ZabbixClient:
 
         if load_1_item:
             charts["load"] = await self._fetch_history_series(load_1_item, time_from)
+
+        if disk_io_chart_item:
+            dio_pts = await self._fetch_history_series(disk_io_chart_item, time_from)
+            if disk_io_chart_invert:
+                charts["disk_io"] = [{"t": p["t"], "v": round(max(0.0, min(100.0, 100.0 - p["v"])), 1)} for p in dio_pts]
+            else:
+                charts["disk_io"] = [{"t": p["t"], "v": round(max(0.0, min(100.0, p["v"])), 1)} for p in dio_pts]
 
         # Active triggers for this host
         raw_triggers = await self.call(
@@ -537,6 +611,7 @@ class ZabbixClient:
             "hours": hours,
             "summary": summary,
             "disks": disks,
+            "disk_io": disk_io_list,
             "interfaces": sorted(net_map.values(), key=lambda x: x["name"]),
             "metrics": all_numeric_metrics,
             "triggers": triggers,

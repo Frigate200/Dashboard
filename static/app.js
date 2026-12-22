@@ -995,6 +995,11 @@ function fmtBytes(bytes) {
   return `${v.toFixed(idx === 0 ? 0 : 1)} ${labels[idx]}`;
 }
 
+function fmtBytesPerSec(val) {
+  if (val === null || val === undefined || isNaN(val)) return "—";
+  return `${fmtBytes(val)}/s`;
+}
+
 function fmtBps(bps) {
   if (bps === null || bps === undefined || isNaN(bps)) return "—";
   const v = Number(bps);
@@ -1189,10 +1194,14 @@ function renderHostDetail(d) {
       </div>
     </div>`;
 
+  const diskIoTitle = d.charts?.disk_io_label
+    ? `Нагрузка на диск (${d.charts.disk_io_label})`
+    : "Нагрузка на диск (%)";
   const chartsHtml = `
     <div class="hd-charts-grid">
       ${chartCardHtml("CPU (%)", d.charts?.cpu, "%", "#3b82f6", true)}
       ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#10b981", true)}
+      ${d.charts?.disk_io?.length ? chartCardHtml(diskIoTitle, d.charts.disk_io, "%", "#8b5cf6", true) : ""}
       ${d.charts?.load?.length ? chartCardHtml("Load Avg (1m)", d.charts.load, "", "#f59e0b", false) : ""}
     </div>`;
 
@@ -1213,6 +1222,25 @@ function renderHostDetail(d) {
         </tbody>
       </table></div>`
     : `<div class="muted">Диски не найдены</div>`;
+
+  const diskIo = d.disk_io || [];
+  const diskIoHtml = diskIo.length
+    ? `<div class="hd-section">
+        <h4>Нагрузка на диски (Disk I/O, ${diskIo.length})</h4>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Устройство / диск</th><th>Загрузка</th><th>Чтение</th><th>Запись</th><th>Очередь</th></tr></thead>
+          <tbody>
+            ${diskIo.map((dio) => `<tr>
+              <td><code>${esc(dio.device)}</code></td>
+              <td>${meterHtml(dio.util_pct, 75, 90)}</td>
+              <td>${fmtBytesPerSec(dio.read_bps)}</td>
+              <td>${fmtBytesPerSec(dio.write_bps)}</td>
+              <td>${dio.queue !== null && dio.queue !== undefined ? esc(dio.queue) : "—"}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>
+      </div>`
+    : "";
 
   const triggers = d.triggers || [];
   const triggersHtml = triggers.length
@@ -1285,6 +1313,7 @@ function renderHostDetail(d) {
       <h4>Все диски и файловые системы (${disks.length})</h4>
       ${disksHtml}
     </div>
+    ${diskIoHtml}
     <div class="hd-section">
       <h4>Активные триггеры (${triggers.length})</h4>
       ${triggersHtml}
