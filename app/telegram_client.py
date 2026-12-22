@@ -124,7 +124,8 @@ class TelegramClient:
 
                 last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
             except httpx.HTTPError as exc:
-                last_err = f"Ошибка сети: {exc}"
+                detail = str(exc) or type(exc).__name__
+                last_err = f"Ошибка сети: {detail}"
             except Exception as exc:
                 last_err = f"Непредвиденная ошибка: {exc}"
 
@@ -140,7 +141,8 @@ class TelegramClient:
                 resp = await client.request(method, f"{self.base_url}{path}", params=params)
                 data = resp.json()
         except httpx.HTTPError as exc:
-            raise TelegramError(f"Ошибка сети при обращении к Telegram API: {exc}") from exc
+            detail = str(exc) or type(exc).__name__
+            raise TelegramError(f"Ошибка сети при обращении к Telegram API: {detail}") from exc
         except ValueError as exc:
             raise TelegramError(f"Некорректный JSON от Telegram API: {exc}") from exc
 
