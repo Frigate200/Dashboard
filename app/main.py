@@ -106,6 +106,29 @@ async def get_dashboard(refresh: bool = Query(default=False)):
     return await engine.get_dashboard_data(force_refresh=refresh)
 
 
+@app.get("/api/hosts/{hostid}/details")
+async def get_host_details(hostid: str, hours: int = Query(default=24, ge=1, le=168)):
+    settings = db.get_raw_settings()
+    zbx_url = (settings.get("zabbix_url") or "").strip()
+    zbx_token = (settings.get("zabbix_api_token") or "").strip()
+    if not zbx_url or not zbx_token:
+        raise HTTPException(status_code=400, detail="Zabbix не настроен")
+
+    client = ZabbixClient(
+        url=zbx_url,
+        api_token=zbx_token,
+        auth_mode=settings.get("zabbix_auth_mode", "bearer"),
+        verify_ssl=bool(settings.get("verify_ssl", True)),
+    )
+    try:
+        details = await client.fetch_host_details(hostid=hostid, hours=hours)
+        details["override"] = db.get_host_override(hostid)
+        details["muted"] = db.is_muted(hostid) is not None
+        return details
+    except ZabbixError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 # ---------- Settings ----------
 
 @app.get("/api/settings")

@@ -570,6 +570,33 @@
     </div>
   </div>
 
+  <!-- ==================== HOST DETAIL MODAL ==================== -->
+  <div id="hostDetailModal" class="modal hidden">
+    <div class="modal-backdrop" data-close="hostDetailModal"></div>
+    <div class="modal-dialog modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="hdTitle">Загрузка...</h3>
+          <div class="hd-subtitle" id="hdSubtitle"></div>
+        </div>
+        <div class="hd-header-actions">
+          <div class="range-group" id="hdRangeGroup">
+            <button type="button" class="btn btn-secondary btn-sm" data-hours="1">1ч</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-hours="6">6ч</button>
+            <button type="button" class="btn btn-secondary btn-sm active" data-hours="24">24ч</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-hours="168">7д</button>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="hdOverrideBtn">Пороги</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="hdMuteBtn">Mute</button>
+          <button type="button" class="btn-icon" data-close="hostDetailModal">&times;</button>
+        </div>
+      </div>
+      <div id="hdBody" class="hd-body">
+        <div class="empty-cell">Загрузка показателей...</div>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== MUTE MODAL ==================== -->
   <div id="muteModal" class="modal hidden">
     <div class="modal-backdrop" data-close="muteModal"></div>

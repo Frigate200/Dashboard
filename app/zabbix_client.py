@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -290,6 +291,274 @@ class ZabbixClient:
             "hosts": hosts_out,
             "triggers": triggers_out,
         }
+
+    async def fetch_host_details(self, hostid: str, hours: int = 24) -> Dict[str, Any]:
+        """Fetch full metrics, all disks, active triggers, and time-series history for one host."""
+        hours = max(1, min(int(hours or 24), 168))
+        raw_hosts = await self.call(
+            "host.get",
+            {
+                "output": ["hostid", "host", "name", "status", "available", "error"],
+                "hostids": [str(hostid)],
+                "selectInterfaces": ["interfaceid", "ip", "dns", "port", "type", "main", "available", "error"],
+                "selectGroups": ["groupid", "name"],
+            },
+        ) or []
+        if not raw_hosts:
+            raise ZabbixError(f"Хост {hostid} не найден")
+
+        h = raw_hosts[0]
+        ifaces = h.get("interfaces") or []
+        primary = next((i for i in ifaces if str(i.get("main")) == "1"), ifaces[0] if ifaces else {})
+        ip = primary.get("ip") or primary.get("dns") or ""
+
+        # Fetch all monitored items for this host (filtered by useful keys afterwards)
+        items = await self.call(
+            "item.get",
+            {
+                "output": ["itemid", "name", "key_", "lastvalue", "units", "value_type", "lastclock"],
+                "hostids": [str(hostid)],
+                "filter": {"status": "0"},
+            },
+        ) or []
+
+        # Parse system info, CPU/RAM/Load, network, and all disks
+        cpu_item: Optional[Dict[str, Any]] = None
+        cpu_idle_item: Optional[Dict[str, Any]] = None
+        ram_util_item: Optional[Dict[str, Any]] = None
+        ram_pavail_item: Optional[Dict[str, Any]] = None
+        load_1_item: Optional[Dict[str, Any]] = None
+
+        summary: Dict[str, Any] = {
+            "cpu_pct": None,
+            "ram_pct": None,
+            "ram_total_bytes": None,
+            "ram_available_bytes": None,
+            "ram_used_bytes": None,
+            "load_1": None,
+            "load_5": None,
+            "load_15": None,
+            "uptime_sec": None,
+            "agent_ping": None,
+            "agent_version": "",
+            "os": "",
+            "uname": "",
+            "hostname": "",
+        }
+        disks_map: Dict[str, Dict[str, Any]] = {}
+        net_map: Dict[str, Dict[str, Any]] = {}
+        all_numeric_metrics: List[Dict[str, Any]] = []
+
+        for item in items:
+            key = item.get("key_") or ""
+            raw_val = item.get("lastvalue")
+            val = _safe_float(raw_val)
+
+            if key == "agent.ping" and val is not None:
+                summary["agent_ping"] = int(val)
+            elif key == "agent.version" and raw_val:
+                summary["agent_version"] = str(raw_val)
+            elif key in ("system.sw.os", "system.sw.os[full]", "system.sw.os[name]") and raw_val and not summary["os"]:
+                summary["os"] = str(raw_val)
+            elif key == "system.uname" and raw_val:
+                summary["uname"] = str(raw_val)
+            elif key in ("system.hostname", "agent.hostname") and raw_val and not summary["hostname"]:
+                summary["hostname"] = str(raw_val)
+            elif key == "system.uptime" and val is not None:
+                summary["uptime_sec"] = int(val)
+            elif key.startswith("system.cpu.util"):
+                if val is not None:
+                    if "idle" in key:
+                        if cpu_idle_item is None:
+                            cpu_idle_item = item
+                        if summary["cpu_pct"] is None:
+                            summary["cpu_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
+                    else:
+                        if key in ("system.cpu.util", "system.cpu.util[]", "system.cpu.util[,avg1]") or cpu_item is None:
+                            cpu_item = item
+                            summary["cpu_pct"] = round(max(0.0, min(100.0, val)), 1)
+            elif key == "vm.memory.util" and val is not None:
+                ram_util_item = item
+                summary["ram_pct"] = round(max(0.0, min(100.0, val)), 1)
+            elif key == "vm.memory.size[pavailable]" and val is not None:
+                ram_pavail_item = item
+                if summary["ram_pct"] is None:
+                    summary["ram_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
+            elif key == "vm.memory.size[total]" and val is not None:
+                summary["ram_total_bytes"] = max(0.0, val)
+            elif key == "vm.memory.size[available]" and val is not None:
+                summary["ram_available_bytes"] = max(0.0, val)
+            elif key == "vm.memory.size[used]" and val is not None:
+                summary["ram_used_bytes"] = max(0.0, val)
+            elif key.startswith("system.cpu.load["):
+                if val is not None:
+                    if ",avg1]" in key:
+                        load_1_item = item
+                        summary["load_1"] = round(val, 2)
+                    elif ",avg5]" in key:
+                        summary["load_5"] = round(val, 2)
+                    elif ",avg15]" in key:
+                        summary["load_15"] = round(val, 2)
+            elif "vfs.fs.size[" in key or "vfs.fs.dependent.size[" in key:
+                if val is not None:
+                    mount = _extract_mount(key)
+                    if mount not in disks_map:
+                        disks_map[mount] = {
+                            "mount": mount,
+                            "used_pct": None,
+                            "used_bytes": None,
+                            "free_bytes": None,
+                            "total_bytes": None,
+                            "name": item.get("name") or mount,
+                        }
+                    d = disks_map[mount]
+                    if ",pused]" in key:
+                        d["used_pct"] = round(max(0.0, min(100.0, val)), 1)
+                    elif ",pfree]" in key and d["used_pct"] is None:
+                        d["used_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
+                    elif ",free]" in key:
+                        d["free_bytes"] = max(0.0, val)
+                    elif ",used]" in key:
+                        d["used_bytes"] = max(0.0, val)
+                    elif ",total]" in key:
+                        d["total_bytes"] = max(0.0, val)
+            elif key.startswith("net.if.in[") or key.startswith("net.if.out["):
+                if val is not None:
+                    if_name = _extract_mount(key)
+                    if if_name not in net_map:
+                        net_map[if_name] = {"name": if_name, "in_bps": None, "out_bps": None, "units": item.get("units") or "bps"}
+                    if key.startswith("net.if.in["):
+                        net_map[if_name]["in_bps"] = round(val, 1)
+                    else:
+                        net_map[if_name]["out_bps"] = round(val, 1)
+
+            # Collect a compact list of key numeric items (for "other metrics" table)
+            if val is not None and not key.startswith("vfs.fs.") and not key.startswith("net.if.") and len(all_numeric_metrics) < 30:
+                if any(p in key for p in ("system.cpu.", "vm.memory.", "system.swap.", "proc.num", "kernel.", "system.users.")):
+                    all_numeric_metrics.append({
+                        "name": item.get("name") or key,
+                        "key": key,
+                        "value": round(val, 2),
+                        "units": item.get("units") or "",
+                    })
+
+        # Fill computed RAM bytes
+        if summary["ram_used_bytes"] is None and summary["ram_total_bytes"] and summary["ram_available_bytes"] is not None:
+            summary["ram_used_bytes"] = max(0.0, summary["ram_total_bytes"] - summary["ram_available_bytes"])
+
+        # Fill computed disk used/pct values
+        disks: List[Dict[str, Any]] = []
+        for d in disks_map.values():
+            if d["used_bytes"] is None and d["total_bytes"] is not None and d["free_bytes"] is not None:
+                d["used_bytes"] = max(0.0, d["total_bytes"] - d["free_bytes"])
+            if d["used_pct"] is None and d["total_bytes"] and d["used_bytes"] is not None:
+                d["used_pct"] = round(max(0.0, min(100.0, (d["used_bytes"] / d["total_bytes"]) * 100.0)), 1)
+            disks.append(d)
+        disks.sort(key=lambda x: x["used_pct"] if x["used_pct"] is not None else -1.0, reverse=True)
+
+        # Fetch time-series history for charts
+        time_from = int(time.time()) - hours * 3600
+        charts: Dict[str, List[Dict[str, Any]]] = {"cpu": [], "ram": [], "load": []}
+
+        if cpu_item:
+            charts["cpu"] = await self._fetch_history_series(cpu_item, time_from)
+        elif cpu_idle_item:
+            idle_pts = await self._fetch_history_series(cpu_idle_item, time_from)
+            charts["cpu"] = [{"t": p["t"], "v": round(max(0.0, min(100.0, 100.0 - p["v"])), 1)} for p in idle_pts]
+
+        if ram_util_item:
+            charts["ram"] = await self._fetch_history_series(ram_util_item, time_from)
+        elif ram_pavail_item:
+            pavail_pts = await self._fetch_history_series(ram_pavail_item, time_from)
+            charts["ram"] = [{"t": p["t"], "v": round(max(0.0, min(100.0, 100.0 - p["v"])), 1)} for p in pavail_pts]
+
+        if load_1_item:
+            charts["load"] = await self._fetch_history_series(load_1_item, time_from)
+
+        # Active triggers for this host
+        raw_triggers = await self.call(
+            "trigger.get",
+            {
+                "output": ["triggerid", "description", "priority", "lastchange", "comments"],
+                "hostids": [str(hostid)],
+                "filter": {"value": 1, "status": 0},
+                "only_true": True,
+                "skipDependent": True,
+                "monitored": True,
+                "sortfield": "priority",
+                "sortorder": "DESC",
+            },
+        ) or []
+        triggers = [
+            {
+                "triggerid": str(t["triggerid"]),
+                "description": t.get("description", ""),
+                "priority": int(t.get("priority", 0)),
+                "lastchange": int(t.get("lastchange", 0)),
+            }
+            for t in raw_triggers
+        ]
+
+        avail_raw = str(primary.get("available") if primary.get("available") is not None else h.get("available", "0"))
+        if avail_raw == "2" or summary["agent_ping"] == 0:
+            avail_status = "down"
+        elif avail_raw == "1" or summary["agent_ping"] == 1:
+            avail_status = "up"
+        else:
+            avail_status = "unknown"
+
+        return {
+            "hostid": str(h["hostid"]),
+            "name": h.get("name") or h.get("host", hostid),
+            "host": h.get("host", ""),
+            "ip": ip,
+            "groups": [g.get("name", "") for g in (h.get("groups") or [])],
+            "availability_status": avail_status,
+            "error": primary.get("error") or h.get("error") or "",
+            "hours": hours,
+            "summary": summary,
+            "disks": disks,
+            "interfaces": sorted(net_map.values(), key=lambda x: x["name"]),
+            "metrics": all_numeric_metrics,
+            "triggers": triggers,
+            "charts": charts,
+        }
+
+    async def _fetch_history_series(
+        self,
+        item: Dict[str, Any],
+        time_from: int,
+        max_points: int = 120,
+    ) -> List[Dict[str, Any]]:
+        try:
+            vtype = int(item.get("value_type", 0))
+            if vtype not in (0, 3):
+                vtype = 0
+            rows = await self.call(
+                "history.get",
+                {
+                    "output": ["clock", "value"],
+                    "history": vtype,
+                    "itemids": [str(item["itemid"])],
+                    "time_from": time_from,
+                    "sortfield": "clock",
+                    "sortorder": "ASC",
+                    "limit": 2000,
+                },
+            ) or []
+        except ZabbixError:
+            return []
+
+        pts = []
+        for r in rows:
+            val = _safe_float(r.get("value"))
+            if val is not None:
+                pts.append({"t": int(r["clock"]), "v": round(val, 2)})
+
+        if len(pts) > max_points:
+            step = len(pts) / max_points
+            pts = [pts[int(i * step)] for i in range(max_points - 1)] + [pts[-1]]
+        return pts
 
 
 def _safe_float(val: Any) -> Optional[float]:

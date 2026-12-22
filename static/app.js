@@ -3,6 +3,8 @@ const state = {
   settings: null,
   overrides: [],
   customRules: [],
+  activeHostDetail: null,
+  activeHostHours: 24,
 };
 
 const SEV_NAMES = {
@@ -217,14 +219,14 @@ function renderHostsTable(hosts) {
         h.muted ? `<span class="badge warn">Muted</span>` : "",
       ].join(" ");
 
-      return `<tr>
+      return `<tr class="host-row-clickable" onclick="openHostDetail('${esc(h.hostid)}')">
         <td>${statusBadge}</td>
         <td><strong>${esc(h.name)}</strong> ${extraBadges}</td>
         <td><code>${esc(h.ip || "—")}</code></td>
         <td>${meterHtml(h.cpu_pct, ov.cpu_warn ?? s.cpu_warn ?? 80, ov.cpu_crit ?? s.cpu_crit ?? 95)}</td>
         <td>${meterHtml(h.ram_pct, ov.ram_warn ?? s.ram_warn ?? 85, ov.ram_crit ?? s.ram_crit ?? 95)}</td>
         <td>${meterHtml(h.max_disk_pct, ov.disk_warn ?? s.disk_warn ?? 85, ov.disk_crit ?? s.disk_crit ?? 95)}</td>
-        <td>
+        <td onclick="event.stopPropagation()">
           <button class="btn btn-secondary btn-sm" onclick="openOverrideModal('${esc(h.hostid)}', '${esc(h.name)}')">Пороги</button>
           <button class="btn btn-secondary btn-sm" onclick="openMuteModal('host', '${esc(h.hostid)}', '${esc(h.name)}')">Mute</button>
         </td>
@@ -803,11 +805,293 @@ async function loadHistory() {
   }
 }
 
+// ---------- Host Detail Modal & Charts ----------
+
+function fmtBytes(bytes) {
+  if (bytes === null || bytes === undefined || isNaN(bytes)) return "—";
+  const base = state.settings?.units === "decimal" ? 1000 : 1024;
+  const labels = base === 1000 ? ["B", "KB", "MB", "GB", "TB"] : ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = Number(bytes);
+  let idx = 0;
+  while (v >= base && idx < labels.length - 1) {
+    v /= base;
+    idx++;
+  }
+  return `${v.toFixed(idx === 0 ? 0 : 1)} ${labels[idx]}`;
+}
+
+function fmtBps(bps) {
+  if (bps === null || bps === undefined || isNaN(bps)) return "—";
+  const v = Number(bps);
+  if (v >= 1e9) return `${(v / 1e9).toFixed(2)} Gbps`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(2)} Mbps`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(1)} Kbps`;
+  return `${v.toFixed(0)} bps`;
+}
+
+function fmtUptime(sec) {
+  if (!sec || sec < 0) return "—";
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}д ${h}ч ${m}м`;
+  if (h > 0) return `${h}ч ${m}м`;
+  return `${m}м`;
+}
+
+function buildLineChartSvg(points, unit, color, forceMax100 = false) {
+  if (!points || points.length < 2) {
+    return `<div class="chart-empty">Недостаточно данных за выбранный период</div>`;
+  }
+  const vals = points.map((p) => Number(p.v));
+  const minVal = Math.min(...vals);
+  const maxValRaw = Math.max(...vals);
+  const yMin = forceMax100 ? 0 : Math.min(0, minVal);
+  const yMax = forceMax100 ? 100 : (maxValRaw === yMin ? yMin + 1 : maxValRaw * 1.1);
+
+  const w = 360;
+  const h = 130;
+  const padL = 34;
+  const padR = 8;
+  const padT = 8;
+  const padB = 20;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const tMin = points[0].t;
+  const tMax = points[points.length - 1].t || (tMin + 1);
+  const tSpan = Math.max(1, tMax - tMin);
+
+  const xOf = (t) => padL + ((t - tMin) / tSpan) * plotW;
+  const yOf = (v) => padT + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+  const linePoints = points.map((p) => `${xOf(p.t).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(" ");
+  const areaPath = `M ${xOf(points[0].t).toFixed(1)},${(padT + plotH).toFixed(1)} ` +
+    points.map((p) => `L ${xOf(p.t).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(" ") +
+    ` L ${xOf(points[points.length - 1].t).toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+
+  const midY = padT + plotH / 2;
+  const midVal = (yMin + yMax) / 2;
+  const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+      <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+      <line x1="${padL}" y1="${midY}" x2="${w - padR}" y2="${midY}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+      <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="var(--border)" stroke-width="1"/>
+      <path d="${areaPath}" fill="${color}" fill-opacity="0.16"/>
+      <polyline points="${linePoints}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <text x="${padL - 4}" y="${padT + 9}" text-anchor="end" font-size="9" fill="var(--text-muted)">${yMax.toFixed(0)}${unit}</text>
+      <text x="${padL - 4}" y="${midY + 3}" text-anchor="end" font-size="9" fill="var(--text-muted)">${midVal.toFixed(0)}${unit}</text>
+      <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" font-size="9" fill="var(--text-muted)">${yMin.toFixed(0)}${unit}</text>
+      <text x="${padL}" y="${h - 4}" text-anchor="start" font-size="9" fill="var(--text-muted)">${fmtTime(tMin)}</text>
+      <text x="${w - padR}" y="${h - 4}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtTime(tMax)}</text>
+    </svg>`;
+}
+
+function chartCardHtml(title, points, unit, color, forceMax100 = false) {
+  let statsHtml = "нет данных";
+  if (points && points.length) {
+    const vals = points.map((p) => Number(p.v));
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+    statsHtml = `min ${min.toFixed(1)} · avg ${avg.toFixed(1)} · max ${max.toFixed(1)}${unit}`;
+  }
+  return `
+    <div class="chart-card">
+      <div class="chart-header">
+        <span class="chart-title">${esc(title)}</span>
+        <span class="chart-stats">${esc(statsHtml)}</span>
+      </div>
+      ${buildLineChartSvg(points, unit, color, forceMax100)}
+    </div>`;
+}
+
+window.openHostDetail = async function (hostid, hours = null) {
+  if (hours !== null) state.activeHostHours = hours;
+  state.activeHostDetail = hostid;
+
+  const modal = document.getElementById("hostDetailModal");
+  modal.classList.remove("hidden");
+  document.getElementById("hdBody").innerHTML = `<div class="empty-cell">Загрузка показателей...</div>`;
+
+  document.querySelectorAll("#hdRangeGroup button").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.hours) === state.activeHostHours);
+  });
+
+  try {
+    const d = await api(`/api/hosts/${encodeURIComponent(hostid)}/details?hours=${state.activeHostHours}`);
+    renderHostDetail(d);
+  } catch (err) {
+    document.getElementById("hdTitle").textContent = "Ошибка";
+    document.getElementById("hdBody").innerHTML = `<div class="alert-banner error">${esc(err.message)}</div>`;
+  }
+};
+
+function renderHostDetail(d) {
+  const s = state.settings || {};
+  const ov = d.override || {};
+  const sum = d.summary || {};
+
+  document.getElementById("hdTitle").textContent = d.name || d.hostid;
+  const statusBadge =
+    d.availability_status === "up"
+      ? `<span class="badge ok">UP</span>`
+      : d.availability_status === "down"
+      ? `<span class="badge down">DOWN</span>`
+      : `<span class="badge">UNKNOWN</span>`;
+  const groups = (d.groups || []).map((g) => `<span class="badge">${esc(g)}</span>`).join(" ");
+  document.getElementById("hdSubtitle").innerHTML =
+    `${statusBadge} <code>${esc(d.ip || "—")}</code> ${groups} ${d.muted ? `<span class="badge warn">Muted</span>` : ""}`;
+
+  document.getElementById("hdOverrideBtn").onclick = () => openOverrideModal(d.hostid, d.name);
+  document.getElementById("hdMuteBtn").onclick = () => openMuteModal("host", d.hostid, d.name);
+
+  const ramSub = sum.ram_total_bytes
+    ? `${fmtBytes(sum.ram_used_bytes)} / ${fmtBytes(sum.ram_total_bytes)}`
+    : "—";
+  const loadSub = (sum.load_1 !== null || sum.load_5 !== null || sum.load_15 !== null)
+    ? `${sum.load_1 ?? "—"} / ${sum.load_5 ?? "—"} / ${sum.load_15 ?? "—"}`
+    : "—";
+
+  const kpisHtml = `
+    <div class="hd-kpi-grid">
+      <div class="hd-kpi">
+        <div class="hd-kpi-label">CPU</div>
+        <div class="hd-kpi-value">${sum.cpu_pct !== null && sum.cpu_pct !== undefined ? `${sum.cpu_pct.toFixed(1)}%` : "—"}</div>
+      </div>
+      <div class="hd-kpi">
+        <div class="hd-kpi-label">RAM</div>
+        <div class="hd-kpi-value">${sum.ram_pct !== null && sum.ram_pct !== undefined ? `${sum.ram_pct.toFixed(1)}%` : "—"}</div>
+        <div class="hd-kpi-sub">${esc(ramSub)}</div>
+      </div>
+      <div class="hd-kpi">
+        <div class="hd-kpi-label">Load Avg (1/5/15m)</div>
+        <div class="hd-kpi-value" style="font-size:17px">${esc(loadSub)}</div>
+      </div>
+      <div class="hd-kpi">
+        <div class="hd-kpi-label">Uptime</div>
+        <div class="hd-kpi-value" style="font-size:17px">${esc(fmtUptime(sum.uptime_sec))}</div>
+        <div class="hd-kpi-sub">${sum.agent_version ? `Agent ${esc(sum.agent_version)}` : ""}</div>
+      </div>
+    </div>`;
+
+  const chartsHtml = `
+    <div class="hd-charts-grid">
+      ${chartCardHtml("CPU (%)", d.charts?.cpu, "%", "#3b82f6", true)}
+      ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#22c55e", true)}
+      ${d.charts?.load?.length ? chartCardHtml("Load Avg (1m)", d.charts.load, "", "#f59e0b", false) : ""}
+    </div>`;
+
+  const diskWarn = ov.disk_warn ?? s.disk_warn ?? 85;
+  const diskCrit = ov.disk_crit ?? s.disk_crit ?? 95;
+  const disks = d.disks || [];
+  const disksHtml = disks.length
+    ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Точка монтирования</th><th>Занято</th><th>Использовано</th><th>Свободно</th><th>Всего</th></tr></thead>
+        <tbody>
+          ${disks.map((dk) => `<tr>
+            <td><code>${esc(dk.mount)}</code></td>
+            <td>${meterHtml(dk.used_pct, diskWarn, diskCrit)}</td>
+            <td>${fmtBytes(dk.used_bytes)}</td>
+            <td><strong>${fmtBytes(dk.free_bytes)}</strong></td>
+            <td>${fmtBytes(dk.total_bytes)}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table></div>`
+    : `<div class="muted">Диски не найдены</div>`;
+
+  const triggers = d.triggers || [];
+  const triggersHtml = triggers.length
+    ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Важность</th><th>Проблема</th><th>С момента</th></tr></thead>
+        <tbody>
+          ${triggers.map((t) => {
+            const prio = Number(t.priority || 0);
+            const cls = prio >= 4 ? "crit" : prio >= 2 ? "warn" : "info";
+            return `<tr>
+              <td><span class="badge ${cls}">${esc(SEV_NAMES[prio] || prio)}</span></td>
+              <td>${esc(t.description)}</td>
+              <td>${fmtUnix(t.lastchange)}</td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table></div>`
+    : `<div class="muted">Активных триггеров нет</div>`;
+
+  const ifaces = d.interfaces || [];
+  const ifacesHtml = ifaces.length
+    ? `<div class="hd-section">
+        <h4>Сетевые интерфейсы</h4>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Интерфейс</th><th>Входящий</th><th>Исходящий</th></tr></thead>
+          <tbody>
+            ${ifaces.map((ifc) => `<tr>
+              <td><code>${esc(ifc.name)}</code></td>
+              <td>${fmtBps(ifc.in_bps)}</td>
+              <td>${fmtBps(ifc.out_bps)}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>
+      </div>`
+    : "";
+
+  const sysInfoLines = [];
+  if (sum.os) sysInfoLines.push(`<div><strong>ОС:</strong> ${esc(sum.os)}</div>`);
+  if (sum.uname) sysInfoLines.push(`<div><strong>Ядро / uname:</strong> <code>${esc(sum.uname)}</code></div>`);
+  if (d.error) sysInfoLines.push(`<div class="text-crit"><strong>Ошибка агента:</strong> ${esc(d.error)}</div>`);
+  const sysInfoHtml = sysInfoLines.length
+    ? `<div class="hd-section"><h4>Системная информация</h4>${sysInfoLines.join("")}</div>`
+    : "";
+
+  const metrics = d.metrics || [];
+  const metricsHtml = metrics.length
+    ? `<div class="hd-section">
+        <h4>Прочие показатели</h4>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Метрика</th><th>Ключ</th><th>Значение</th></tr></thead>
+          <tbody>
+            ${metrics.map((m) => `<tr>
+              <td>${esc(m.name)}</td>
+              <td><code>${esc(m.key)}</code></td>
+              <td><strong>${esc(m.value)} ${esc(m.units)}</strong></td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>
+      </div>`
+    : "";
+
+  document.getElementById("hdBody").innerHTML = `
+    ${kpisHtml}
+    ${chartsHtml}
+    <div class="hd-section">
+      <h4>Все диски и файловые системы (${disks.length})</h4>
+      ${disksHtml}
+    </div>
+    <div class="hd-section">
+      <h4>Активные триггеры (${triggers.length})</h4>
+      ${triggersHtml}
+    </div>
+    ${ifacesHtml}
+    ${sysInfoHtml}
+    ${metricsHtml}
+  `;
+}
+
 // ---------- Init ----------
 
 document.addEventListener("DOMContentLoaded", async () => {
   setupNavigation();
   setupForms();
+
+  document.querySelectorAll("#hdRangeGroup button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (state.activeHostDetail) {
+        openHostDetail(state.activeHostDetail, Number(btn.dataset.hours));
+      }
+    });
+  });
 
   document.getElementById("refreshBtn").addEventListener("click", () => loadDashboard(true));
   document.getElementById("refreshHistoryBtn").addEventListener("click", () => loadHistory());
