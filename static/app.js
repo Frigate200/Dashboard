@@ -1194,15 +1194,20 @@ function renderHostDetail(d) {
       </div>
     </div>`;
 
-  const diskIoTitle = d.charts?.disk_io_label
-    ? `Нагрузка на диск (${d.charts.disk_io_label})`
-    : "Нагрузка на диск (%)";
+  const diskColors = ["#8b5cf6", "#06b6d4", "#ec4899", "#f97316", "#14b8a6", "#6366f1"];
+  const diskIoDevices = Array.isArray(d.charts?.disk_io_by_device) ? d.charts.disk_io_by_device : [];
+  const diskIoChartsHtml = diskIoDevices
+    .filter((entry) => entry.points && entry.points.length)
+    .map((entry, idx) =>
+      chartCardHtml(`Диск ${entry.device} (%)`, entry.points, "%", diskColors[idx % diskColors.length], true)
+    )
+    .join("");
   const chartsHtml = `
     <div class="hd-charts-grid">
       ${chartCardHtml("CPU (%)", d.charts?.cpu, "%", "#3b82f6", true)}
       ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#10b981", true)}
-      ${d.charts?.disk_io?.length ? chartCardHtml(diskIoTitle, d.charts.disk_io, "%", "#8b5cf6", true) : ""}
       ${d.charts?.load?.length ? chartCardHtml("Load Avg (1m)", d.charts.load, "", "#f59e0b", false) : ""}
+      ${diskIoChartsHtml}
     </div>`;
 
   const diskWarn = ov.disk_warn ?? s.disk_warn ?? 85;

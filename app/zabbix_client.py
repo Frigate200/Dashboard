@@ -339,9 +339,7 @@ class ZabbixClient:
         ram_util_item: Optional[Dict[str, Any]] = None
         ram_pavail_item: Optional[Dict[str, Any]] = None
         load_1_item: Optional[Dict[str, Any]] = None
-        disk_io_chart_item: Optional[Dict[str, Any]] = None
-        disk_io_chart_invert: bool = False
-        disk_io_chart_label: str = ""
+        disk_io_chart_items: Dict[str, Tuple[Dict[str, Any], bool]] = {}
 
         summary: Dict[str, Any] = {
             "cpu_pct": None,
@@ -459,10 +457,7 @@ class ZabbixClient:
                 dio = _get_disk_io(dev)
                 if key.startswith("vfs.dev.util["):
                     dio["util_pct"] = round(max(0.0, min(100.0, val)), 1)
-                    if disk_io_chart_item is None:
-                        disk_io_chart_item = item
-                        disk_io_chart_invert = False
-                        disk_io_chart_label = dev
+                    disk_io_chart_items[dev] = (item, False)
                 elif key.startswith("vfs.dev.queue_size["):
                     dio["queue"] = round(val, 2)
                 elif key.startswith("vfs.dev.read.rate["):
@@ -480,10 +475,7 @@ class ZabbixClient:
                     dio = _get_disk_io(dev)
                     if "% disk time" in counter:
                         dio["util_pct"] = round(max(0.0, min(100.0, val)), 1)
-                        if disk_io_chart_item is None or dev == "_Total":
-                            disk_io_chart_item = item
-                            disk_io_chart_invert = False
-                            disk_io_chart_label = dev
+                        disk_io_chart_items[dev] = (item, False)
                     elif "% idle time" in counter and dio["util_pct"] is None:
                         # Zabbix Windows template preprocesses "% Idle Time" into
                         # "Disk utilization by idle time" (already 0..100% utilization).
@@ -491,10 +483,7 @@ class ZabbixClient:
                         already_util = "utilization" in item_name_l
                         util_val = val if already_util else (100.0 - val)
                         dio["util_pct"] = round(max(0.0, min(100.0, util_val)), 1)
-                        if disk_io_chart_item is None or dev == "_Total":
-                            disk_io_chart_item = item
-                            disk_io_chart_invert = not already_util
-                            disk_io_chart_label = dev
+                        disk_io_chart_items[dev] = (item, not already_util)
                     elif "disk read bytes/sec" in counter:
                         dio["read_bps"] = round(max(0.0, val), 1)
                     elif "disk write bytes/sec" in counter:
@@ -555,7 +544,7 @@ class ZabbixClient:
 
         # Fetch time-series history for charts
         time_from = int(time.time()) - hours * 3600
-        charts: Dict[str, Any] = {"cpu": [], "ram": [], "load": [], "disk_io": [], "disk_io_label": disk_io_chart_label}
+        charts: Dict[str, Any] = {"cpu": [], "ram": [], "load": [], "disk_io": [], "disk_io_label": "", "disk_io_by_device": []}
 
         if cpu_item:
             charts["cpu"] = await self._fetch_history_series(cpu_item, time_from)
@@ -572,12 +561,21 @@ class ZabbixClient:
         if load_1_item:
             charts["load"] = await self._fetch_history_series(load_1_item, time_from)
 
-        if disk_io_chart_item:
-            dio_pts = await self._fetch_history_series(disk_io_chart_item, time_from)
-            if disk_io_chart_invert:
-                charts["disk_io"] = [{"t": p["t"], "v": round(max(0.0, min(100.0, 100.0 - p["v"])), 1)} for p in dio_pts]
+        # Fetch separate history series for each disk (skip _Total if individual disks exist)
+        dev_keys = sorted(disk_io_chart_items.keys())
+        if len(dev_keys) > 1 and "_Total" in dev_keys:
+            dev_keys = [k for k in dev_keys if k != "_Total"]
+        for dev in dev_keys:
+            d_item, invert = disk_io_chart_items[dev]
+            dio_pts = await self._fetch_history_series(d_item, time_from)
+            if invert:
+                pts = [{"t": p["t"], "v": round(max(0.0, min(100.0, 100.0 - p["v"])), 1)} for p in dio_pts]
             else:
-                charts["disk_io"] = [{"t": p["t"], "v": round(max(0.0, min(100.0, p["v"])), 1)} for p in dio_pts]
+                pts = [{"t": p["t"], "v": round(max(0.0, min(100.0, p["v"])), 1)} for p in dio_pts]
+            charts["disk_io_by_device"].append({"device": dev, "points": pts})
+        if charts["disk_io_by_device"]:
+            charts["disk_io"] = charts["disk_io_by_device"][0]["points"]
+            charts["disk_io_label"] = charts["disk_io_by_device"][0]["device"]
 
         # Active triggers for this host
         raw_triggers = await self.call(
