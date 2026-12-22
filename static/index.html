@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zabbix Dashboard &amp; Telegram Alerts</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-dot" id="engineDot"></span>
+        <span>Zabbix Monitor</span>
+      </div>
+      <nav class="main-nav">
+        <button class="nav-tab active" data-tab="dashboard">Дашборд</button>
+        <button class="nav-tab" data-tab="settings">Настройки</button>
+      </nav>
+    </div>
+    <div class="topbar-right">
+      <span class="status-pill" id="lastUpdateText">Загрузка...</span>
+      <button class="btn btn-secondary btn-sm" id="globalMuteBtn" title="Временно заглушить все алерты">
+        Mute
+      </button>
+      <button class="btn btn-secondary btn-sm" id="refreshBtn" title="Обновить данные">
+        Обновить
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="toastContainer" class="toast-container"></div>
+
+    <!-- ==================== DASHBOARD TAB ==================== -->
+    <section id="tab-dashboard" class="tab-panel active">
+      <div id="setupBanner" class="alert-banner info hidden">
+        Zabbix ещё не настроен. Перейдите во вкладку <strong>«Настройки → Zabbix»</strong>, чтобы указать URL и API-токен.
+      </div>
+      <div id="errorBanner" class="alert-banner error hidden"></div>
+      <div id="mutesBanner" class="alert-banner warning hidden"></div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Всего хостов</div>
+          <div class="kpi-value" id="kpiTotalHosts">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Доступны / Недоступны</div>
+          <div class="kpi-value">
+            <span class="text-ok" id="kpiUpHosts">0</span>
+            <span class="muted"> / </span>
+            <span class="text-crit" id="kpiDownHosts">0</span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Активные триггеры</div>
+          <div class="kpi-value text-warn" id="kpiTriggers">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Алерты в работе</div>
+          <div class="kpi-value text-crit" id="kpiAlerts">0</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Хосты</h2>
+          <input type="search" id="hostSearch" class="input input-sm" placeholder="Поиск по имени или IP..." />
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Статус</th>
+                <th>Хост</th>
+                <th>IP</th>
+                <th>CPU</th>
+                <th>RAM</th>
+                <th>Макс. диск</th>
+                <th>Действия</th>
+              </tr>
+            </thead>
+            <tbody id="hostsTableBody">
+              <tr><td colspan="7" class="empty-cell">Нет данных</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Активные триггеры Zabbix</h2>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Важность</th>
+                <th>Хост</th>
+                <th>Проблема</th>
+                <th>С момента</th>
+              </tr>
+            </thead>
+            <tbody id="triggersTableBody">
+              <tr><td colspan="4" class="empty-cell">Активных триггеров нет</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SETTINGS TAB ==================== -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="subnav">
+        <button class="subnav-btn active" data-subtab="zabbix">Zabbix</button>
+        <button class="subnav-btn" data-subtab="telegram">Telegram</button>
+        <button class="subnav-btn" data-subtab="rules">Правила и пороги</button>
+        <button class="subnav-btn" data-subtab="panel">Панель и конфиг</button>
+        <button class="subnav-btn" data-subtab="history">Журнал алертов</button>
+      </div>
+
+      <!-- Zabbix Settings -->
+      <div id="subtab-zabbix" class="subtab-panel active">
+        <div class="card">
+          <div class="card-header">
+            <h2>Подключение к Zabbix</h2>
+            <span class="badge" id="zabbixTokenBadge">Токен не задан</span>
+          </div>
+          <form id="zabbixForm" class="form-grid">
+            <label class="field span-2">
+              <span>ZABBIX_URL</span>
+              <input type="url" class="input" id="zbx_url" placeholder="http://127.0.0.1/zabbix" />
+            </label>
+            <label class="field span-2">
+              <span>ZABBIX_API_TOKEN</span>
+              <div class="secret-wrap">
+                <input type="password" class="input" id="zbx_token" placeholder="Оставьте пустым, чтобы сохранить текущий" autocomplete="new-password" />
+                <button type="button" class="btn btn-secondary btn-sm toggle-secret" data-target="zbx_token">Показать</button>
+              </div>
+              <small class="hint">Токен хранится в SQLite и маскируется в ответах API.</small>
+            </label>
+            <label class="field">
+              <span>ZABBIX_AUTH_MODE</span>
+              <select class="input" id="zbx_auth_mode">
+                <option value="bearer">bearer (Zabbix 6.4+ / 7.0)</option>
+                <option value="body">body (устаревший режим)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>ZABBIX_HOST_GROUP (опционально)</span>
+              <input type="text" class="input" id="zbx_host_group" placeholder="Например: Linux servers" />
+            </label>
+            <label class="field">
+              <span>CACHE_TTL_SECONDS</span>
+              <input type="number" class="input" id="zbx_cache_ttl" min="5" max="3600" value="30" />
+            </label>
+            <label class="field checkbox-field">
+              <input type="checkbox" id="zbx_verify_ssl" />
+              <span>Проверять SSL-сертификат (VERIFY_SSL)</span>
+            </label>
+            <div class="form-actions span-2">
+              <button type="submit" class="btn btn-primary">Сохранить настройки Zabbix</button>
+              <button type="button" class="btn btn-secondary" id="testZabbixBtn">Проверить подключение</button>
+            </div>
+          </form>
+          <div id="testZabbixResult" class="result-box hidden"></div>
+        </div>
+      </div>
+
+      <!-- Telegram Settings -->
+      <div id="subtab-telegram" class="subtab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Настройки Telegram-алертов</h2>
+            <span class="badge" id="telegramTokenBadge">Токен не задан</span>
+          </div>
+          <form id="telegramForm" class="form-grid">
+            <label class="field checkbox-field span-2">
+              <input type="checkbox" id="tg_enabled" />
+              <span><strong>Включить отправку алертов в Telegram</strong></span>
+            </label>
+            <label class="field span-2">
+              <span>BOT_TOKEN</span>
+              <div class="secret-wrap">
+                <input type="password" class="input" id="tg_token" placeholder="123456:ABC-DEF..." autocomplete="new-password" />
+                <button type="button" class="btn btn-secondary btn-sm toggle-secret" data-target="tg_token">Показать</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>CHAT_ID</span>
+              <input type="text" class="input" id="tg_chat_id" placeholder="-1001234567890" />
+            </label>
+            <label class="field">
+              <span>THREAD_ID (топик супергруппы, опц.)</span>
+              <input type="text" class="input" id="tg_thread_id" placeholder="Например: 42" />
+            </label>
+            <label class="field checkbox-field span-2">
+              <input type="checkbox" id="tg_send_recovery" />
+              <span>Отправлять RECOVERY-сообщения при восстановлении</span>
+            </label>
+            <div class="form-actions span-2">
+              <button type="submit" class="btn btn-primary">Сохранить настройки Telegram</button>
+              <button type="button" class="btn btn-secondary" id="testTelegramBtn">Отправить тестовое сообщение</button>
+              <button type="button" class="btn btn-secondary" id="telegramInfoBtn">Проверить бота / Получить чаты</button>
+            </div>
+          </form>
+          <div id="testTelegramResult" class="result-box hidden"></div>
+          <div id="telegramChatsBox" class="result-box hidden"></div>
+        </div>
+      </div>
+
+      <!-- Alert Rules & Thresholds -->
+      <div id="subtab-rules" class="subtab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Глобальные правила и пороги алертов</h2>
+          </div>
+          <form id="rulesForm" class="form-grid">
+            <label class="field">
+              <span>CPU Warning (%)</span>
+              <input type="number" class="input" id="rule_cpu_warn" min="1" max="100" step="0.5" />
+            </label>
+            <label class="field">
+              <span>CPU Critical (%)</span>
+              <input type="number" class="input" id="rule_cpu_crit" min="1" max="100" step="0.5" />
+            </label>
+            <label class="field">
+              <span>RAM Warning (%)</span>
+              <input type="number" class="input" id="rule_ram_warn" min="1" max="100" step="0.5" />
+            </label>
+            <label class="field">
+              <span>RAM Critical (%)</span>
+              <input type="number" class="input" id="rule_ram_crit" min="1" max="100" step="0.5" />
+            </label>
+            <label class="field">
+              <span>Диски / ФС Warning (%)</span>
+              <input type="number" class="input" id="rule_disk_warn" min="1" max="100" step="0.5" />
+            </label>
+            <label class="field">
+              <span>Диски / ФС Critical (%)</span>
+              <input type="number" class="input" id="rule_disk_crit" min="1" max="100" step="0.5" />
+            </label>
+            <label class="field checkbox-field">
+              <input type="checkbox" id="rule_host_down" />
+              <span>Недоступность хоста / Zabbix agent down</span>
+            </label>
+            <label class="field checkbox-field">
+              <input type="checkbox" id="rule_triggers_enabled" />
+              <span>Пересылать активные триггеры Zabbix</span>
+            </label>
+            <label class="field span-2">
+              <span>Минимальная важность триггера Zabbix</span>
+              <select class="input" id="rule_trigger_min_sev">
+                <option value="0">0 — Не классифицировано</option>
+                <option value="1">1 — Информация</option>
+                <option value="2">2 — Предупреждение</option>
+                <option value="3">3 — Средняя</option>
+                <option value="4">4 — Высокая</option>
+                <option value="5">5 — Чрезвычайная</option>
+              </select>
+            </label>
+
+            <div class="section-divider span-2">Антиспам (длительность и cooldown)</div>
+            <label class="field">
+              <span>Держать условие (for_minutes)</span>
+              <input type="number" class="input" id="rule_for_minutes" min="0" max="1440" />
+            </label>
+            <label class="field">
+              <span>Интервал повтора (cooldown_minutes)</span>
+              <input type="number" class="input" id="rule_cooldown_minutes" min="1" max="10080" />
+            </label>
+
+            <div class="section-divider span-2">Окно тишины (quiet hours)</div>
+            <label class="field checkbox-field span-2">
+              <input type="checkbox" id="rule_quiet_enabled" />
+              <span>Включить окно тишины по локальному времени сервера</span>
+            </label>
+            <label class="field">
+              <span>Начало</span>
+              <input type="time" class="input" id="rule_quiet_start" value="02:00" />
+            </label>
+            <label class="field">
+              <span>Конец</span>
+              <input type="time" class="input" id="rule_quiet_end" value="06:00" />
+            </label>
+            <label class="field span-2">
+              <span>Режим окна тишины</span>
+              <select class="input" id="rule_quiet_mode">
+                <option value="critical_only">Только critical (остальные молчат)</option>
+                <option value="pause_all">Полная пауза (все алерты молчат)</option>
+              </select>
+            </label>
+
+            <div class="form-actions span-2">
+              <button type="submit" class="btn btn-primary">Сохранить правила алертов</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Свои правила алертов</h2>
+            <button type="button" class="btn btn-primary btn-sm" id="addRuleBtn">+ Добавить правило</button>
+          </div>
+          <p class="hint">Например: диск <code>/backup</code> на конкретном хосте — свободно <code>&lt; 30 ГБ</code> с текстом «На резервную копию не хватит».</p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Статус</th>
+                  <th>Название</th>
+                  <th>Хост</th>
+                  <th>Условие</th>
+                  <th>Важность</th>
+                  <th>Сообщение</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="customRulesTableBody">
+                <tr><td colspan="7" class="empty-cell">Своих правил пока нет</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Индивидуальные переопределения по хостам</h2>
+          </div>
+          <p class="hint">Вы можете задать переопределение прямо со страницы «Дашборд» (кнопка «Пороги» у нужного хоста).</p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Хост</th>
+                  <th>Алерты</th>
+                  <th>CPU W/C</th>
+                  <th>RAM W/C</th>
+                  <th>Диск W/C</th>
+                  <th>Заметка</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="overridesTableBody">
+                <tr><td colspan="7" class="empty-cell">Переопределения не заданы</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- General Panel Settings & Export/Import -->
+      <div id="subtab-panel" class="subtab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Общие настройки панели</h2>
+          </div>
+          <form id="panelForm" class="form-grid">
+            <label class="field">
+              <span>Интервал фонового опроса воркером (сек)</span>
+              <input type="number" class="input" id="panel_poll_interval" min="10" max="3600" value="60" />
+            </label>
+            <label class="field">
+              <span>Тема оформления</span>
+              <select class="input" id="panel_theme">
+                <option value="dark">Тёмная</option>
+                <option value="light">Светлая</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Единицы измерения</span>
+              <select class="input" id="panel_units">
+                <option value="binary">Бинарные (GiB, TiB)</option>
+                <option value="decimal">Десятичные (GB, TB)</option>
+              </select>
+            </label>
+            <div class="form-actions span-2">
+              <button type="submit" class="btn btn-primary">Сохранить настройки панели</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Экспорт / Импорт конфигурации (JSON)</h2>
+          </div>
+          <p class="hint">По умолчанию экспорт <strong>не содержит</strong> токены Zabbix и Telegram в открытом виде.</p>
+          <div class="form-actions">
+            <button type="button" class="btn btn-secondary" id="exportConfigBtn">Экспортировать JSON (без токенов)</button>
+            <label class="btn btn-secondary file-btn">
+              Импортировать JSON
+              <input type="file" id="importConfigFile" accept="application/json,.json" hidden />
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Alert History Journal -->
+      <div id="subtab-history" class="subtab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Журнал алертов и доставок</h2>
+            <button type="button" class="btn btn-secondary btn-sm" id="refreshHistoryBtn">Обновить журнал</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Время</th>
+                  <th>Тип</th>
+                  <th>Хост</th>
+                  <th>Метрика / триггер</th>
+                  <th>Значение / порог</th>
+                  <th>Доставка</th>
+                  <th>Ошибка</th>
+                </tr>
+              </thead>
+              <tbody id="historyTableBody">
+                <tr><td colspan="7" class="empty-cell">Записей пока нет</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== HOST OVERRIDE MODAL ==================== -->
+  <div id="overrideModal" class="modal hidden">
+    <div class="modal-backdrop" data-close="overrideModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3>Переопределение алертов: <span id="ovHostTitle"></span></h3>
+        <button type="button" class="btn-icon" data-close="overrideModal">&times;</button>
+      </div>
+      <form id="overrideForm" class="form-grid">
+        <input type="hidden" id="ov_hostid" />
+        <input type="hidden" id="ov_host_name" />
+        <label class="field checkbox-field span-2">
+          <input type="checkbox" id="ov_alerts_disabled" />
+          <span><strong>Отключить все алерты для этого хоста</strong></span>
+        </label>
+        <label class="field">
+          <span>CPU Warn (%)</span>
+          <input type="number" class="input" id="ov_cpu_warn" placeholder="По умолчанию" step="0.5" />
+        </label>
+        <label class="field">
+          <span>CPU Crit (%)</span>
+          <input type="number" class="input" id="ov_cpu_crit" placeholder="По умолчанию" step="0.5" />
+        </label>
+        <label class="field">
+          <span>RAM Warn (%)</span>
+          <input type="number" class="input" id="ov_ram_warn" placeholder="По умолчанию" step="0.5" />
+        </label>
+        <label class="field">
+          <span>RAM Crit (%)</span>
+          <input type="number" class="input" id="ov_ram_crit" placeholder="По умолчанию" step="0.5" />
+        </label>
+        <label class="field">
+          <span>Диск Warn (%)</span>
+          <input type="number" class="input" id="ov_disk_warn" placeholder="По умолчанию" step="0.5" />
+        </label>
+        <label class="field">
+          <span>Диск Crit (%)</span>
+          <input type="number" class="input" id="ov_disk_crit" placeholder="По умолчанию" step="0.5" />
+        </label>
+        <label class="field">
+          <span>Недоступность хоста</span>
+          <select class="input" id="ov_host_down">
+            <option value="">По умолчанию</option>
+            <option value="true">Включено</option>
+            <option value="false">Отключено</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Мин. важность триггера</span>
+          <select class="input" id="ov_trigger_min_sev">
+            <option value="">По умолчанию</option>
+            <option value="0">0 — Не классифицировано</option>
+            <option value="1">1 — Информация</option>
+            <option value="2">2 — Предупреждение</option>
+            <option value="3">3 — Средняя</option>
+            <option value="4">4 — Высокая</option>
+            <option value="5">5 — Чрезвычайная</option>
+          </select>
+        </label>
+        <label class="field span-2">
+          <span>Комментарий / заметка</span>
+          <input type="text" class="input" id="ov_note" placeholder="Например: тех. работы или база данных" />
+        </label>
+        <div class="form-actions span-2 modal-actions">
+          <button type="button" class="btn btn-danger hidden" id="deleteOverrideBtn">Сбросить</button>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-secondary" data-close="overrideModal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== CUSTOM ALERT RULE MODAL ==================== -->
+  <div id="customRuleModal" class="modal hidden">
+    <div class="modal-backdrop" data-close="customRuleModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="customRuleModalTitle">Новое правило алерта</h3>
+        <button type="button" class="btn-icon" data-close="customRuleModal">&times;</button>
+      </div>
+      <form id="customRuleForm" class="form-grid">
+        <input type="hidden" id="cr_id" />
+        <label class="field span-2">
+          <span>Название правила</span>
+          <input type="text" class="input" id="cr_name" placeholder="Например: Мало места для бэкапов" required />
+        </label>
+        <label class="field checkbox-field span-2">
+          <input type="checkbox" id="cr_enabled" checked />
+          <span>Правило включено</span>
+        </label>
+        <label class="field">
+          <span>Хост</span>
+          <select class="input" id="cr_hostid">
+            <option value="">Все хосты</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Важность</span>
+          <select class="input" id="cr_severity">
+            <option value="warning">Warning (предупреждение)</option>
+            <option value="critical">Critical (критическая)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Метрика</span>
+          <select class="input" id="cr_metric">
+            <option value="disk_free_gb">Свободное место на диске (ГБ)</option>
+            <option value="disk_used_pct">Заполненность диска (%)</option>
+            <option value="cpu_pct">CPU (%)</option>
+            <option value="ram_pct">RAM (%)</option>
+          </select>
+        </label>
+        <label class="field" id="crMountField">
+          <span>Точка монтирования (опц.)</span>
+          <input type="text" class="input" id="cr_mount" placeholder="Например: /backup или /" />
+        </label>
+        <label class="field">
+          <span>Условие</span>
+          <select class="input" id="cr_operator">
+            <option value="<">&lt; (меньше)</option>
+            <option value="<=">&lt;= (меньше или равно)</option>
+            <option value=">">&gt; (больше)</option>
+            <option value=">=">&gt;= (больше или равно)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Порог</span>
+          <input type="number" class="input" id="cr_threshold" step="0.1" placeholder="30" required />
+        </label>
+        <label class="field span-2">
+          <span>Свой текст в Telegram-уведомлении (опц.)</span>
+          <textarea class="input" id="cr_message" rows="2" placeholder="На резервную копию не хватит — она занимает 30 ГБ"></textarea>
+        </label>
+        <div class="form-actions span-2 modal-actions">
+          <button type="button" class="btn btn-danger hidden" id="deleteCustomRuleBtn">Удалить</button>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-secondary" data-close="customRuleModal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MUTE MODAL ==================== -->
+  <div id="muteModal" class="modal hidden">
+    <div class="modal-backdrop" data-close="muteModal"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3 id="muteModalTitle">Заглушить алерты</h3>
+        <button type="button" class="btn-icon" data-close="muteModal">&times;</button>
+      </div>
+      <form id="muteForm" class="form-grid single-col">
+        <input type="hidden" id="mute_scope" value="all" />
+        <input type="hidden" id="mute_hostid" />
+        <input type="hidden" id="mute_host_name" />
+        <label class="field">
+          <span>Длительность</span>
+          <select class="input" id="mute_duration">
+            <option value="1">1 час</option>
+            <option value="4">4 часа</option>
+            <option value="24">24 часа</option>
+            <option value="0">До ручного снятия</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Причина (опционально)</span>
+          <input type="text" class="input" id="mute_reason" placeholder="Например: обновление ядра" />
+        </label>
+        <div class="form-actions modal-actions">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-secondary" data-close="muteModal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Заглушить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

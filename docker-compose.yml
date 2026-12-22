@@ -1,0 +1,17 @@
+services:
+  zabbix-dashboard:
+    build: .
+    container_name: zabbix-dashboard
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - DATA_DIR=/app/data
+      - DB_PATH=/app/data/dashboard.db
+    volumes:
+      - ./data:/app/data
+    ports:
+      # Для доступа с других машин в LAN/VPN:
+      - "8088:8000"
+      # Для доступа только с локального хоста (раскомментируйте вместо строки выше):
+      # - "127.0.0.1:8088:8000"

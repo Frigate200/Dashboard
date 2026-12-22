@@ -1,0 +1,674 @@
+import asyncio
+import html
+import logging
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from app import db
+from app.telegram_client import TelegramClient
+from app.zabbix_client import ZabbixClient, ZabbixError
+
+logger = logging.getLogger(__name__)
+
+SEVERITY_LABELS_RU = {
+    0: "Не классифицировано",
+    1: "Информация",
+    2: "Предупреждение",
+    3: "Средняя",
+    4: "Высокая",
+    5: "Чрезвычайная",
+}
+
+
+class AlertEngine:
+    """Background polling & alerting engine with caching, dedup, cooldown, quiet hours, and recovery."""
+
+    def __init__(self) -> None:
+        self._task: Optional[asyncio.Task] = None
+        self._stop_event = asyncio.Event()
+        self._lock = asyncio.Lock()
+
+        # In-memory dashboard cache
+        self.last_snapshot: Dict[str, Any] = {
+            "hosts": [],
+            "triggers": [],
+            "updated_at": None,
+            "error": None,
+            "configured": False,
+        }
+        self._last_fetch_ts: float = 0.0
+        self.last_poll_status: str = "idle"
+        self.last_poll_error: str = ""
+
+    def start(self) -> None:
+        if self._task and not self._task.done():
+            return
+        self._stop_event.clear()
+        self._task = asyncio.create_task(self._run_loop(), name="zabbix-alert-engine")
+        logger.info("AlertEngine background task started")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+        logger.info("AlertEngine background task stopped")
+
+    async def get_dashboard_data(self, force_refresh: bool = False) -> Dict[str, Any]:
+        settings = db.get_raw_settings()
+        ttl = max(5, int(settings.get("cache_ttl_seconds") or 30))
+        now_ts = time.monotonic()
+
+        if force_refresh or (now_ts - self._last_fetch_ts >= ttl):
+            await self.poll_once(evaluate_alerts=False)
+
+        overrides = {o["hostid"]: o for o in db.list_host_overrides()}
+        mutes = db.list_active_mutes()
+        active_states = db.get_all_alert_states()
+
+        hosts_enriched = []
+        for h in self.last_snapshot.get("hosts", []):
+            hc = dict(h)
+            hc["has_override"] = h["hostid"] in overrides
+            hc["override"] = overrides.get(h["hostid"])
+            hc["muted"] = any(
+                m["scope"] == "all" or (m["scope"] == "host" and str(m.get("hostid")) == str(h["hostid"]))
+                for m in mutes
+            )
+            hosts_enriched.append(hc)
+
+        return {
+            "configured": bool(settings.get("zabbix_url") and settings.get("zabbix_api_token")),
+            "updated_at": self.last_snapshot.get("updated_at"),
+            "error": self.last_snapshot.get("error"),
+            "group_warning": self.last_snapshot.get("group_warning"),
+            "hosts": hosts_enriched,
+            "triggers": self.last_snapshot.get("triggers", []),
+            "active_alerts": [
+                s for s in active_states.values() if s.get("status") == "firing"
+            ],
+            "mutes": mutes,
+            "engine_status": self.last_poll_status,
+            "engine_error": self.last_poll_error,
+        }
+
+    async def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await self.poll_once(evaluate_alerts=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_poll_status = "error"
+                self.last_poll_error = str(exc)
+                logger.exception("AlertEngine cycle failed: %s", exc)
+
+            settings = db.get_raw_settings()
+            interval = max(10, int(settings.get("poll_interval_seconds") or 60))
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                continue
+
+    async def poll_once(self, evaluate_alerts: bool = True) -> None:
+        async with self._lock:
+            settings = db.get_raw_settings()
+            zbx_url = (settings.get("zabbix_url") or "").strip()
+            zbx_token = (settings.get("zabbix_api_token") or "").strip()
+
+            if not zbx_url or not zbx_token:
+                self.last_snapshot = {
+                    "hosts": [],
+                    "triggers": [],
+                    "updated_at": db.utc_now_iso(),
+                    "error": None,
+                    "configured": False,
+                }
+                self._last_fetch_ts = time.monotonic()
+                self.last_poll_status = "unconfigured"
+                self.last_poll_error = ""
+                return
+
+            client = ZabbixClient(
+                url=zbx_url,
+                api_token=zbx_token,
+                auth_mode=settings.get("zabbix_auth_mode", "bearer"),
+                verify_ssl=bool(settings.get("verify_ssl", True)),
+            )
+            try:
+                snap = await client.fetch_dashboard_snapshot(settings.get("zabbix_host_group", ""))
+                self.last_snapshot = {
+                    "hosts": snap.get("hosts", []),
+                    "triggers": snap.get("triggers", []),
+                    "group_warning": snap.get("group_warning"),
+                    "updated_at": db.utc_now_iso(),
+                    "error": None,
+                    "configured": True,
+                }
+                self._last_fetch_ts = time.monotonic()
+                self.last_poll_status = "ok"
+                self.last_poll_error = ""
+            except ZabbixError as exc:
+                self.last_snapshot["error"] = str(exc)
+                self.last_snapshot["updated_at"] = db.utc_now_iso()
+                self.last_snapshot["configured"] = True
+                self._last_fetch_ts = time.monotonic()
+                self.last_poll_status = "error"
+                self.last_poll_error = str(exc)
+                logger.warning("Zabbix fetch error: %s", exc)
+                return
+
+            if evaluate_alerts:
+                await self._evaluate_and_notify(settings, snap.get("hosts", []), snap.get("triggers", []))
+
+    async def _evaluate_and_notify(
+        self,
+        settings: Dict[str, Any],
+        hosts: List[Dict[str, Any]],
+        triggers: List[Dict[str, Any]],
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat(timespec="seconds")
+
+        overrides = {o["hostid"]: o for o in db.list_host_overrides()}
+        hosts_map = {h["hostid"]: h for h in hosts}
+
+        # Collect currently violated conditions keyed by {hostid}:{metric_or_trigger}:{severity}
+        detected: Dict[str, Dict[str, Any]] = {}
+
+        for h in hosts:
+            hid = h["hostid"]
+            ov = overrides.get(hid) or {}
+            if ov.get("alerts_disabled"):
+                continue
+
+            cpu_warn = _pick(ov.get("cpu_warn"), settings.get("cpu_warn", 80.0))
+            cpu_crit = _pick(ov.get("cpu_crit"), settings.get("cpu_crit", 95.0))
+            ram_warn = _pick(ov.get("ram_warn"), settings.get("ram_warn", 85.0))
+            ram_crit = _pick(ov.get("ram_crit"), settings.get("ram_crit", 95.0))
+            disk_warn = _pick(ov.get("disk_warn"), settings.get("disk_warn", 85.0))
+            disk_crit = _pick(ov.get("disk_crit"), settings.get("disk_crit", 95.0))
+            host_down_enabled = _pick(ov.get("host_down_enabled"), settings.get("host_down_enabled", True))
+
+            # Host down / Agent down
+            if host_down_enabled and h.get("availability_status") == "down":
+                metric = "host_down"
+                severity = "critical"
+                key = f"{hid}:{metric}:{severity}"
+                detected[key] = {
+                    "dedup_key": key,
+                    "hostid": hid,
+                    "host_name": h["name"],
+                    "host_ip": h.get("ip", ""),
+                    "metric_or_trigger": "Недоступность хоста / Zabbix agent",
+                    "severity": severity,
+                    "value": "DOWN",
+                    "threshold": "UP",
+                }
+
+            # CPU
+            cpu = h.get("cpu_pct")
+            if cpu is not None:
+                sev = _eval_threshold(cpu, cpu_warn, cpu_crit)
+                if sev:
+                    thr = cpu_crit if sev == "critical" else cpu_warn
+                    key = f"{hid}:cpu:{sev}"
+                    detected[key] = {
+                        "dedup_key": key,
+                        "hostid": hid,
+                        "host_name": h["name"],
+                        "host_ip": h.get("ip", ""),
+                        "metric_or_trigger": "CPU",
+                        "severity": sev,
+                        "value": f"{cpu:.1f}%",
+                        "threshold": f"{thr:.1f}%",
+                    }
+
+            # RAM
+            ram = h.get("ram_pct")
+            if ram is not None:
+                sev = _eval_threshold(ram, ram_warn, ram_crit)
+                if sev:
+                    thr = ram_crit if sev == "critical" else ram_warn
+                    key = f"{hid}:ram:{sev}"
+                    detected[key] = {
+                        "dedup_key": key,
+                        "hostid": hid,
+                        "host_name": h["name"],
+                        "host_ip": h.get("ip", ""),
+                        "metric_or_trigger": "RAM",
+                        "severity": sev,
+                        "value": f"{ram:.1f}%",
+                        "threshold": f"{thr:.1f}%",
+                    }
+
+            # Disks
+            for disk in h.get("disks", []):
+                used = disk.get("used_pct")
+                if used is None:
+                    continue
+                sev = _eval_threshold(used, disk_warn, disk_crit)
+                if sev:
+                    mount = disk.get("mount", "/")
+                    thr = disk_crit if sev == "critical" else disk_warn
+                    key = f"{hid}:disk({mount}):{sev}"
+                    detected[key] = {
+                        "dedup_key": key,
+                        "hostid": hid,
+                        "host_name": h["name"],
+                        "host_ip": h.get("ip", ""),
+                        "metric_or_trigger": f"Диск {mount}",
+                        "severity": sev,
+                        "value": f"{used:.1f}%",
+                        "threshold": f"{thr:.1f}%",
+                    }
+
+        # Active Zabbix triggers
+        if settings.get("trigger_alerts_enabled", True):
+            for t in triggers:
+                hid = t["hostid"]
+                ov = overrides.get(hid) or {}
+                if ov.get("alerts_disabled"):
+                    continue
+                min_sev = int(_pick(ov.get("trigger_min_severity"), settings.get("trigger_min_severity", 3)))
+                prio = int(t.get("priority", 0))
+                if prio < min_sev:
+                    continue
+                sev = "critical" if prio >= 4 else "warning"
+                tid = t["triggerid"]
+                key = f"{hid}:trigger_{tid}:{sev}"
+                hinfo = hosts_map.get(hid, {})
+                detected[key] = {
+                    "dedup_key": key,
+                    "hostid": hid,
+                    "host_name": t.get("host_name") or hinfo.get("name", hid),
+                    "host_ip": t.get("host_ip") or hinfo.get("ip", ""),
+                    "metric_or_trigger": f"Триггер: {t.get('description', tid)}",
+                    "severity": sev,
+                    "value": SEVERITY_LABELS_RU.get(prio, str(prio)),
+                    "threshold": f">= {SEVERITY_LABELS_RU.get(min_sev, str(min_sev))}",
+                }
+
+        # Custom user-defined alert rules (e.g. disk_free_gb < 30 on /backup)
+        unit_divisor = float(1000 ** 3) if settings.get("units") == "decimal" else float(1024 ** 3)
+        gb_label = "GB" if settings.get("units") == "decimal" else "GiB"
+        custom_rules = [r for r in db.list_custom_rules() if r.get("enabled")]
+        for rule in custom_rules:
+            rid = rule["id"]
+            r_hostid = rule.get("hostid") or ""
+            r_metric = rule["metric"]
+            r_mount = (rule.get("mount_point") or "").strip()
+            r_op = rule["operator"]
+            r_thr = float(rule["threshold"])
+            r_sev = rule.get("severity") or "warning"
+            r_name = rule.get("name") or f"Правило #{rid}"
+            r_note = (rule.get("message_template") or "").strip()
+
+            target_hosts = [h for h in hosts if not r_hostid or str(h["hostid"]) == str(r_hostid)]
+            for h in target_hosts:
+                hid = h["hostid"]
+                ov = overrides.get(hid) or {}
+                if ov.get("alerts_disabled"):
+                    continue
+
+                if r_metric == "cpu_pct":
+                    val = h.get("cpu_pct")
+                    if val is not None and _compare(val, r_op, r_thr):
+                        key = f"{hid}:custom_{rid}:cpu:{r_sev}"
+                        detected[key] = {
+                            "dedup_key": key,
+                            "hostid": hid,
+                            "host_name": h["name"],
+                            "host_ip": h.get("ip", ""),
+                            "metric_or_trigger": f"{r_name} (CPU)",
+                            "severity": r_sev,
+                            "value": f"{val:.1f}%",
+                            "threshold": f"{r_op} {r_thr:.1f}%",
+                            "note": r_note,
+                        }
+                elif r_metric == "ram_pct":
+                    val = h.get("ram_pct")
+                    if val is not None and _compare(val, r_op, r_thr):
+                        key = f"{hid}:custom_{rid}:ram:{r_sev}"
+                        detected[key] = {
+                            "dedup_key": key,
+                            "hostid": hid,
+                            "host_name": h["name"],
+                            "host_ip": h.get("ip", ""),
+                            "metric_or_trigger": f"{r_name} (RAM)",
+                            "severity": r_sev,
+                            "value": f"{val:.1f}%",
+                            "threshold": f"{r_op} {r_thr:.1f}%",
+                            "note": r_note,
+                        }
+                elif r_metric in ("disk_free_gb", "disk_used_pct"):
+                    for disk in h.get("disks", []):
+                        mount = disk.get("mount") or ""
+                        if r_mount and mount.lower() != r_mount.lower():
+                            continue
+                        if r_metric == "disk_free_gb":
+                            fb = disk.get("free_bytes")
+                            if fb is None:
+                                continue
+                            val = fb / unit_divisor
+                            if _compare(val, r_op, r_thr):
+                                key = f"{hid}:custom_{rid}:disk_free({mount}):{r_sev}"
+                                detected[key] = {
+                                    "dedup_key": key,
+                                    "hostid": hid,
+                                    "host_name": h["name"],
+                                    "host_ip": h.get("ip", ""),
+                                    "metric_or_trigger": f"{r_name} (Диск {mount}, свободно)",
+                                    "severity": r_sev,
+                                    "value": f"{val:.1f} {gb_label}",
+                                    "threshold": f"{r_op} {r_thr:.1f} {gb_label}",
+                                    "note": r_note,
+                                }
+                        else:
+                            used = disk.get("used_pct")
+                            if used is None:
+                                continue
+                            if _compare(used, r_op, r_thr):
+                                key = f"{hid}:custom_{rid}:disk_used({mount}):{r_sev}"
+                                detected[key] = {
+                                    "dedup_key": key,
+                                    "hostid": hid,
+                                    "host_name": h["name"],
+                                    "host_ip": h.get("ip", ""),
+                                    "metric_or_trigger": f"{r_name} (Диск {mount})",
+                                    "severity": r_sev,
+                                    "value": f"{used:.1f}%",
+                                    "threshold": f"{r_op} {r_thr:.1f}%",
+                                    "note": r_note,
+                                }
+
+        existing_states = db.get_all_alert_states()
+        for_seconds = max(0, int(settings.get("for_minutes", 2))) * 60
+        cooldown_seconds = max(60, int(settings.get("cooldown_minutes", 30)) * 60)
+        tg_enabled = bool(settings.get("telegram_enabled", False))
+        send_recovery = bool(settings.get("telegram_send_recovery", True))
+        quiet_active, quiet_mode = _check_quiet_hours(settings)
+
+        tg_client = TelegramClient(settings.get("telegram_bot_token", ""))
+        chat_id = str(settings.get("telegram_chat_id", "")).strip()
+        thread_id = str(settings.get("telegram_thread_id", "")).strip() or None
+        zbx_url = (settings.get("zabbix_url") or "").strip().rstrip("/")
+
+        # Handle active/new alerts
+        for key, alert in detected.items():
+            prev = existing_states.get(key)
+            first_seen_dt = _parse_iso(prev["first_seen_at"]) if prev else now
+            duration_sec = max(0, int((now - first_seen_dt).total_seconds()))
+            last_notified_dt = _parse_iso(prev.get("last_notified_at")) if prev else None
+            firing_notified = bool(prev.get("firing_notified")) if prev else False
+
+            new_state = {
+                "dedup_key": key,
+                "hostid": alert["hostid"],
+                "host_name": alert["host_name"],
+                "metric_or_trigger": alert["metric_or_trigger"],
+                "severity": alert["severity"],
+                "status": "firing" if duration_sec >= for_seconds else "pending",
+                "first_seen_at": first_seen_dt.isoformat(timespec="seconds"),
+                "last_seen_at": now_iso,
+                "last_notified_at": prev.get("last_notified_at") if prev else None,
+                "last_value": alert["value"],
+                "threshold": alert["threshold"],
+                "firing_notified": firing_notified,
+            }
+
+            should_notify = (
+                duration_sec >= for_seconds
+                and (
+                    last_notified_dt is None
+                    or (now - last_notified_dt).total_seconds() >= cooldown_seconds
+                )
+            )
+
+            if should_notify:
+                muted = db.is_muted(alert["hostid"])
+                suppressed_by_quiet = quiet_active and (
+                    quiet_mode == "pause_all"
+                    or (quiet_mode == "critical_only" and alert["severity"] != "critical")
+                )
+                msg_text = _format_alert_html(
+                    event_type="ALERT",
+                    alert=alert,
+                    duration_sec=duration_sec,
+                    zbx_url=zbx_url,
+                )
+
+                if muted:
+                    db.add_alert_history(
+                        dedup_key=key,
+                        event_type="ALERT",
+                        hostid=alert["hostid"],
+                        host_name=alert["host_name"],
+                        host_ip=alert["host_ip"],
+                        metric_or_trigger=alert["metric_or_trigger"],
+                        severity=alert["severity"],
+                        value=alert["value"],
+                        threshold=alert["threshold"],
+                        message=msg_text,
+                        delivery_status="suppressed_mute",
+                        error_message=muted.get("reason") or "Заглушено (mute)",
+                        attempts=0,
+                    )
+                    new_state["last_notified_at"] = now_iso
+                elif suppressed_by_quiet:
+                    db.add_alert_history(
+                        dedup_key=key,
+                        event_type="ALERT",
+                        hostid=alert["hostid"],
+                        host_name=alert["host_name"],
+                        host_ip=alert["host_ip"],
+                        metric_or_trigger=alert["metric_or_trigger"],
+                        severity=alert["severity"],
+                        value=alert["value"],
+                        threshold=alert["threshold"],
+                        message=msg_text,
+                        delivery_status="suppressed_quiet",
+                        error_message="Окно тишины",
+                        attempts=0,
+                    )
+                    new_state["last_notified_at"] = now_iso
+                elif not tg_enabled:
+                    db.add_alert_history(
+                        dedup_key=key,
+                        event_type="ALERT",
+                        hostid=alert["hostid"],
+                        host_name=alert["host_name"],
+                        host_ip=alert["host_ip"],
+                        metric_or_trigger=alert["metric_or_trigger"],
+                        severity=alert["severity"],
+                        value=alert["value"],
+                        threshold=alert["threshold"],
+                        message=msg_text,
+                        delivery_status="disabled",
+                        error_message="Отправка Telegram отключена",
+                        attempts=0,
+                    )
+                    new_state["last_notified_at"] = now_iso
+                else:
+                    ok, err, attempts = await tg_client.send_message(
+                        chat_id=chat_id,
+                        text=msg_text,
+                        thread_id=thread_id,
+                    )
+                    db.add_alert_history(
+                        dedup_key=key,
+                        event_type="ALERT",
+                        hostid=alert["hostid"],
+                        host_name=alert["host_name"],
+                        host_ip=alert["host_ip"],
+                        metric_or_trigger=alert["metric_or_trigger"],
+                        severity=alert["severity"],
+                        value=alert["value"],
+                        threshold=alert["threshold"],
+                        message=msg_text,
+                        delivery_status="sent" if ok else "failed",
+                        error_message=err,
+                        attempts=attempts,
+                    )
+                    if ok:
+                        new_state["last_notified_at"] = now_iso
+                        new_state["firing_notified"] = True
+
+            db.upsert_alert_state(new_state)
+
+        # Handle resolved alerts (RECOVERY)
+        for key, prev in existing_states.items():
+            if key in detected:
+                continue
+            was_notified = bool(prev.get("firing_notified"))
+            first_seen_dt = _parse_iso(prev.get("first_seen_at"))
+            duration_sec = max(0, int((now - first_seen_dt).total_seconds()))
+
+            if was_notified and send_recovery and tg_enabled:
+                hinfo = hosts_map.get(prev["hostid"], {})
+                rec_alert = {
+                    "hostid": prev["hostid"],
+                    "host_name": prev.get("host_name") or hinfo.get("name", prev["hostid"]),
+                    "host_ip": hinfo.get("ip", ""),
+                    "metric_or_trigger": prev.get("metric_or_trigger", key),
+                    "severity": prev.get("severity", "warning"),
+                    "value": "OK",
+                    "threshold": prev.get("threshold", ""),
+                }
+                msg_text = _format_alert_html(
+                    event_type="RECOVERY",
+                    alert=rec_alert,
+                    duration_sec=duration_sec,
+                    zbx_url=zbx_url,
+                )
+                ok, err, attempts = await tg_client.send_message(
+                    chat_id=chat_id,
+                    text=msg_text,
+                    thread_id=thread_id,
+                )
+                db.add_alert_history(
+                    dedup_key=key,
+                    event_type="RECOVERY",
+                    hostid=rec_alert["hostid"],
+                    host_name=rec_alert["host_name"],
+                    host_ip=rec_alert["host_ip"],
+                    metric_or_trigger=rec_alert["metric_or_trigger"],
+                    severity=rec_alert["severity"],
+                    value="OK",
+                    threshold=rec_alert["threshold"],
+                    message=msg_text,
+                    delivery_status="sent" if ok else "failed",
+                    error_message=err,
+                    attempts=attempts,
+                )
+            db.delete_alert_state(key)
+
+
+def _pick(override_val: Any, default_val: Any) -> Any:
+    return default_val if override_val is None else override_val
+
+
+def _eval_threshold(value: float, warn: float, crit: float) -> Optional[str]:
+    if value >= float(crit):
+        return "critical"
+    if value >= float(warn):
+        return "warning"
+    return None
+
+
+def _compare(value: float, operator: str, threshold: float) -> bool:
+    if operator == "<":
+        return value < threshold
+    if operator == "<=":
+        return value <= threshold
+    if operator == ">":
+        return value > threshold
+    if operator == ">=":
+        return value >= threshold
+    return False
+
+
+def _parse_iso(ts: Optional[str]) -> datetime:
+    if not ts:
+        return datetime.now(timezone.utc)
+    try:
+        dt = datetime.fromisoformat(ts)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return datetime.now(timezone.utc)
+
+
+def _check_quiet_hours(settings: Dict[str, Any]) -> Tuple[bool, str]:
+    if not settings.get("quiet_hours_enabled"):
+        return False, ""
+    mode = str(settings.get("quiet_hours_mode") or "critical_only")
+    start_s = str(settings.get("quiet_hours_start") or "02:00")
+    end_s = str(settings.get("quiet_hours_end") or "06:00")
+    try:
+        sh, sm = map(int, start_s.split(":"))
+        eh, em = map(int, end_s.split(":"))
+    except ValueError:
+        return False, mode
+
+    now_local = datetime.now()
+    cur_m = now_local.hour * 60 + now_local.minute
+    start_m = sh * 60 + sm
+    end_m = eh * 60 + em
+
+    if start_m <= end_m:
+        active = start_m <= cur_m < end_m
+    else:
+        # Crosses midnight, e.g. 22:00 - 06:00
+        active = cur_m >= start_m or cur_m < end_m
+    return active, mode
+
+
+def _fmt_duration(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds} сек"
+    minutes, sec = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} мин {sec} сек"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} ч {minutes} мин"
+
+
+def _format_alert_html(
+    *,
+    event_type: str,
+    alert: Dict[str, Any],
+    duration_sec: int,
+    zbx_url: str,
+) -> str:
+    e = html.escape
+    if event_type == "RECOVERY":
+        header = "✅ <b>RECOVERY</b>"
+    elif alert["severity"] == "critical":
+        header = "🔴 <b>CRITICAL ALERT</b>"
+    else:
+        header = "🟠 <b>WARNING ALERT</b>"
+
+    host_line = f"<b>Хост:</b> {e(str(alert['host_name']))}"
+    if alert.get("host_ip"):
+        host_line += f" (<code>{e(str(alert['host_ip']))}</code>)"
+
+    lines = [
+        header,
+        host_line,
+        f"<b>Метрика:</b> {e(str(alert['metric_or_trigger']))}",
+        f"<b>Значение:</b> <code>{e(str(alert['value']))}</code> (порог: <code>{e(str(alert['threshold']))}</code>)",
+        f"<b>Длительность:</b> {_fmt_duration(duration_sec)}",
+        f"<b>Время:</b> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+    ]
+    if alert.get("note"):
+        lines.append(f"<b>Комментарий:</b> {e(str(alert['note']))}")
+    if zbx_url:
+        lines.append(f'<a href="{e(zbx_url)}">Открыть Zabbix</a>')
+    return "\n".join(lines)
