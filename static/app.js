@@ -1223,6 +1223,11 @@ function renderHostDetail(d) {
       </table></div>`
     : `<div class="muted">Диски не найдены</div>`;
 
+  const fmtDiskRate = (bps, iops, unit) => {
+    if (bps !== null && bps !== undefined) return fmtBytesPerSec(bps);
+    if (iops !== null && iops !== undefined) return `${Number(iops).toFixed(iops >= 10 ? 1 : 2)} ${unit}`;
+    return "—";
+  };
   const diskIo = d.disk_io || [];
   const diskIoHtml = diskIo.length
     ? `<div class="hd-section">
@@ -1233,8 +1238,8 @@ function renderHostDetail(d) {
             ${diskIo.map((dio) => `<tr>
               <td><code>${esc(dio.device)}</code></td>
               <td>${meterHtml(dio.util_pct, 75, 90)}</td>
-              <td>${fmtBytesPerSec(dio.read_bps)}</td>
-              <td>${fmtBytesPerSec(dio.write_bps)}</td>
+              <td>${fmtDiskRate(dio.read_bps, dio.read_iops, "r/s")}</td>
+              <td>${fmtDiskRate(dio.write_bps, dio.write_iops, "w/s")}</td>
               <td>${dio.queue !== null && dio.queue !== undefined ? esc(dio.queue) : "—"}</td>
             </tr>`).join("")}
           </tbody>

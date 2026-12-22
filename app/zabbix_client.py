@@ -373,6 +373,8 @@ class ZabbixClient:
                     "util_pct": None,
                     "read_bps": None,
                     "write_bps": None,
+                    "read_iops": None,
+                    "write_iops": None,
                     "queue": None,
                 }
             return disk_io_map[dev]
@@ -483,15 +485,24 @@ class ZabbixClient:
                             disk_io_chart_invert = False
                             disk_io_chart_label = dev
                     elif "% idle time" in counter and dio["util_pct"] is None:
-                        dio["util_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
+                        # Zabbix Windows template preprocesses "% Idle Time" into
+                        # "Disk utilization by idle time" (already 0..100% utilization).
+                        item_name_l = (item.get("name") or "").lower()
+                        already_util = "utilization" in item_name_l
+                        util_val = val if already_util else (100.0 - val)
+                        dio["util_pct"] = round(max(0.0, min(100.0, util_val)), 1)
                         if disk_io_chart_item is None or dev == "_Total":
                             disk_io_chart_item = item
-                            disk_io_chart_invert = True
+                            disk_io_chart_invert = not already_util
                             disk_io_chart_label = dev
                     elif "disk read bytes/sec" in counter:
                         dio["read_bps"] = round(max(0.0, val), 1)
                     elif "disk write bytes/sec" in counter:
                         dio["write_bps"] = round(max(0.0, val), 1)
+                    elif "disk reads/sec" in counter:
+                        dio["read_iops"] = round(max(0.0, val), 2)
+                    elif "disk writes/sec" in counter:
+                        dio["write_iops"] = round(max(0.0, val), 2)
                     elif "current disk queue length" in counter:
                         dio["queue"] = round(max(0.0, val), 2)
             elif key.startswith("net.if.in[") or key.startswith("net.if.out["):
