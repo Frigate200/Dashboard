@@ -4,7 +4,8 @@ services:
     container_name: zabbix-dashboard
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - DATA_DIR=/app/data
       - DB_PATH=/app/data/dashboard.db
