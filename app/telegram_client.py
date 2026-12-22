@@ -25,6 +25,15 @@ class TelegramClient:
         data = await self._request("GET", "/getMe")
         return data.get("result") or {}
 
+    async def get_updates_raw(self, offset: Optional[int] = None, timeout: int = 10, limit: int = 20) -> List[Dict[str, Any]]:
+        if not self.bot_token:
+            return []
+        params: Dict[str, Any] = {"limit": limit, "timeout": timeout}
+        if offset is not None:
+            params["offset"] = offset
+        data = await self._request("GET", "/getUpdates", params=params)
+        return data.get("result") or []
+
     async def get_recent_chats(self, limit: int = 20) -> List[Dict[str, Any]]:
         if not self.bot_token:
             raise TelegramError("Не задан Telegram Bot Token")

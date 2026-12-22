@@ -26,8 +26,11 @@ class AlertEngine:
 
     def __init__(self) -> None:
         self._task: Optional[asyncio.Task] = None
+        self._bot_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
         self._lock = asyncio.Lock()
+        self._last_tg_update_id: Optional[int] = None
+        self._last_tg_token: str = ""
 
         # In-memory dashboard cache
         self.last_snapshot: Dict[str, Any] = {
@@ -42,22 +45,97 @@ class AlertEngine:
         self.last_poll_error: str = ""
 
     def start(self) -> None:
-        if self._task and not self._task.done():
-            return
         self._stop_event.clear()
-        self._task = asyncio.create_task(self._run_loop(), name="zabbix-alert-engine")
-        logger.info("AlertEngine background task started")
+        if not self._task or self._task.done():
+            self._task = asyncio.create_task(self._run_loop(), name="zabbix-alert-engine")
+            logger.info("AlertEngine background task started")
+        if not self._bot_task or self._bot_task.done():
+            self._bot_task = asyncio.create_task(self._run_telegram_bot_loop(), name="telegram-bot-commands")
+            logger.info("Telegram bot /id command listener started")
 
     async def stop(self) -> None:
         self._stop_event.set()
-        if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+        for t in (self._task, self._bot_task):
+            if t:
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
+        self._task = None
+        self._bot_task = None
         logger.info("AlertEngine background task stopped")
+
+    async def _run_telegram_bot_loop(self) -> None:
+        """Listen for /id command in Telegram via getUpdates and reply with chat_id/user_id/thread_id."""
+        while not self._stop_event.is_set():
+            try:
+                settings = db.get_raw_settings()
+                token = (settings.get("telegram_bot_token") or "").strip()
+                if not token:
+                    await asyncio.sleep(5)
+                    continue
+
+                if token != self._last_tg_token:
+                    self._last_tg_token = token
+                    self._last_tg_update_id = None
+
+                tg_client = TelegramClient(token, timeout=15.0)
+                offset = (self._last_tg_update_id + 1) if self._last_tg_update_id is not None else None
+                updates = await tg_client.get_updates_raw(offset=offset, timeout=5, limit=20)
+
+                for upd in updates:
+                    uid = upd.get("update_id")
+                    if isinstance(uid, int):
+                        if self._last_tg_update_id is None or uid > self._last_tg_update_id:
+                            self._last_tg_update_id = uid
+
+                    msg = upd.get("message") or upd.get("channel_post") or {}
+                    text = (msg.get("text") or "").strip()
+                    if not text:
+                        continue
+
+                    cmd = text.split()[0].split("@")[0].lower()
+                    if cmd != "/id":
+                        continue
+
+                    chat = msg.get("chat") or {}
+                    chat_id = chat.get("id")
+                    if chat_id is None:
+                        continue
+
+                    from_user = msg.get("from") or {}
+                    user_id = from_user.get("id")
+                    thread_id = msg.get("message_thread_id")
+                    chat_type = chat.get("type") or ""
+                    chat_title = chat.get("title") or ""
+
+                    lines = ["🆔 <b>Информация о чате и пользователе</b>"]
+                    lines.append(f"<b>Chat ID:</b> <code>{html.escape(str(chat_id))}</code>")
+                    if chat_title:
+                        lines.append(f"<b>Чат:</b> {html.escape(str(chat_title))} ({html.escape(str(chat_type))})")
+                    if thread_id is not None:
+                        lines.append(f"<b>Thread ID (топик):</b> <code>{html.escape(str(thread_id))}</code>")
+                    if user_id is not None:
+                        lines.append(f"<b>Ваш User ID:</b> <code>{html.escape(str(user_id))}</code>")
+
+                    await tg_client.send_message(
+                        chat_id=str(chat_id),
+                        text="\n".join(lines),
+                        thread_id=str(thread_id) if thread_id is not None else None,
+                        max_retries=2,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Telegram /id listener error: %s", exc)
+                await asyncio.sleep(5)
+                continue
+
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=2)
+            except asyncio.TimeoutError:
+                continue
 
     async def get_dashboard_data(self, force_refresh: bool = False) -> Dict[str, Any]:
         settings = db.get_raw_settings()
