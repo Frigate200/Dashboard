@@ -349,6 +349,7 @@ class ZabbixClient:
             "load_1": None,
             "load_5": None,
             "load_15": None,
+            "cpu_queue": None,
             "uptime_sec": None,
             "agent_ping": None,
             "agent_version": "",
@@ -401,6 +402,8 @@ class ZabbixClient:
                 summary["ram_available_bytes"] = max(0.0, val)
             elif key == "vm.memory.size[used]" and val is not None:
                 summary["ram_used_bytes"] = max(0.0, val)
+            elif "processor queue length" in key.lower() and val is not None:
+                summary["cpu_queue"] = round(val, 2)
             elif key.startswith("system.cpu.load["):
                 if val is not None:
                     if ",avg1]" in key:
@@ -445,7 +448,7 @@ class ZabbixClient:
 
             # Collect a compact list of key numeric items (for "other metrics" table)
             if val is not None and not key.startswith("vfs.fs.") and not key.startswith("net.if.") and len(all_numeric_metrics) < 30:
-                if any(p in key for p in ("system.cpu.", "vm.memory.", "system.swap.", "proc.num", "kernel.", "system.users.")):
+                if any(p in key for p in ("system.cpu.", "vm.memory.", "system.swap.", "proc.num", "kernel.", "system.users.")) or "processor queue" in key.lower():
                     all_numeric_metrics.append({
                         "name": item.get("name") or key,
                         "key": key,

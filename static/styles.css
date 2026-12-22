@@ -1547,3 +1547,30 @@ code {
   .sidebar-foot { display: none; }
   .overview-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- Load average chips ---------- */
+.load-chips {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 4px;
+}
+.load-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 4px;
+  border-radius: 9px;
+  background: var(--bg-code);
+}
+.load-chip-val {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.load-chip-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}

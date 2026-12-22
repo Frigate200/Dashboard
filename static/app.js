@@ -1125,6 +1125,23 @@ window.openHostDetail = async function (hostid, hours = null) {
   }
 };
 
+function loadKpiInner(sum) {
+  const has = (v) => v !== null && v !== undefined;
+  if (has(sum.load_1) || has(sum.load_5) || has(sum.load_15)) {
+    const chip = (label, v) => `<div class="load-chip"><span class="load-chip-val">${has(v) ? Number(v).toFixed(2) : "—"}</span><span class="load-chip-label">${label}</span></div>`;
+    return `<div class="hd-kpi-label">Load Average</div>
+      <div class="load-chips">${chip("1 мин", sum.load_1)}${chip("5 мин", sum.load_5)}${chip("15 мин", sum.load_15)}</div>`;
+  }
+  if (has(sum.cpu_queue)) {
+    return `<div class="hd-kpi-label">Очередь CPU</div>
+      <div class="hd-kpi-value">${Number(sum.cpu_queue).toFixed(1)}</div>
+      <div class="hd-kpi-sub">Processor Queue Length (Windows)</div>`;
+  }
+  return `<div class="hd-kpi-label">Load Average</div>
+    <div class="hd-kpi-value muted">—</div>
+    <div class="hd-kpi-sub">Windows не отдаёт load average — нет такого item в шаблоне</div>`;
+}
+
 function renderHostDetail(d) {
   const s = state.settings || {};
   const ov = d.override || {};
@@ -1163,8 +1180,7 @@ function renderHostDetail(d) {
         <div class="hd-kpi-sub">${esc(ramSub)}</div>
       </div>
       <div class="hd-kpi">
-        <div class="hd-kpi-label">Load Avg (1/5/15m)</div>
-        <div class="hd-kpi-value" style="font-size:18px">${esc(loadSub)}</div>
+        ${loadKpiInner(sum)}
       </div>
       <div class="hd-kpi">
         <div class="hd-kpi-label">Uptime</div>
