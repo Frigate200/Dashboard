@@ -180,6 +180,7 @@ class ZabbixClient:
                 dmap[mount] = {
                     "mount": mount,
                     "used_pct": None,
+                    "used_bytes": None,
                     "free_bytes": None,
                     "total_bytes": None,
                     "key": key,
@@ -222,6 +223,8 @@ class ZabbixClient:
                     disk["used_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
                 elif ",free]" in key:
                     disk["free_bytes"] = max(0.0, val)
+                elif ",used]" in key:
+                    disk["used_bytes"] = max(0.0, val)
                 elif ",total]" in key:
                     disk["total_bytes"] = max(0.0, val)
 
@@ -246,11 +249,19 @@ class ZabbixClient:
                 available = None
                 avail_status = "unknown"
 
-            disks = sorted(
-                metrics_by_host[hid]["disks_map"].values(),
-                key=lambda d: d["used_pct"] if d["used_pct"] is not None else -1.0,
-                reverse=True,
-            )
+            disks = []
+            for d in metrics_by_host[hid]["disks_map"].values():
+                if d["free_bytes"] is None and d["total_bytes"] is not None:
+                    if d["used_bytes"] is not None:
+                        d["free_bytes"] = max(0.0, d["total_bytes"] - d["used_bytes"])
+                    elif d["used_pct"] is not None:
+                        d["free_bytes"] = max(0.0, d["total_bytes"] * (1.0 - d["used_pct"] / 100.0))
+                if d["used_bytes"] is None and d["total_bytes"] is not None and d["free_bytes"] is not None:
+                    d["used_bytes"] = max(0.0, d["total_bytes"] - d["free_bytes"])
+                if d["used_pct"] is None and d["total_bytes"] and d["used_bytes"] is not None:
+                    d["used_pct"] = round(max(0.0, min(100.0, (d["used_bytes"] / d["total_bytes"]) * 100.0)), 1)
+                disks.append(d)
+            disks.sort(key=lambda d: d["used_pct"] if d["used_pct"] is not None else -1.0, reverse=True)
             used_pcts = [d["used_pct"] for d in disks if d["used_pct"] is not None]
             max_disk = used_pcts[0] if used_pcts else None
 
@@ -446,9 +457,14 @@ class ZabbixClient:
         if summary["ram_used_bytes"] is None and summary["ram_total_bytes"] and summary["ram_available_bytes"] is not None:
             summary["ram_used_bytes"] = max(0.0, summary["ram_total_bytes"] - summary["ram_available_bytes"])
 
-        # Fill computed disk used/pct values
+        # Fill computed disk free/used/pct values symmetrically
         disks: List[Dict[str, Any]] = []
         for d in disks_map.values():
+            if d["free_bytes"] is None and d["total_bytes"] is not None:
+                if d["used_bytes"] is not None:
+                    d["free_bytes"] = max(0.0, d["total_bytes"] - d["used_bytes"])
+                elif d["used_pct"] is not None:
+                    d["free_bytes"] = max(0.0, d["total_bytes"] * (1.0 - d["used_pct"] / 100.0))
             if d["used_bytes"] is None and d["total_bytes"] is not None and d["free_bytes"] is not None:
                 d["used_bytes"] = max(0.0, d["total_bytes"] - d["free_bytes"])
             if d["used_pct"] is None and d["total_bytes"] and d["used_bytes"] is not None:
