@@ -120,12 +120,16 @@ class AlertEngine:
                     if user_id is not None:
                         lines.append(f"<b>Ваш User ID:</b> <code>{html.escape(str(user_id))}</code>")
 
-                    await tg_client.send_message(
+                    ok, err, _attempts = await tg_client.send_message(
                         chat_id=str(chat_id),
                         text="\n".join(lines),
                         thread_id=str(thread_id) if thread_id is not None else None,
                         max_retries=2,
                     )
+                    if ok:
+                        logger.info("Replied to /id in chat_id=%s", chat_id)
+                    else:
+                        logger.warning("Failed to reply to /id in chat_id=%s: %s", chat_id, err)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
