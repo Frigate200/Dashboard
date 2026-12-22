@@ -1109,6 +1109,81 @@ function chartCardHtml(title, points, unit, color, forceMax100 = false) {
     </div>`;
 }
 
+function buildDualLineChartSvg(inPts, outPts, fmtVal) {
+  const all = [...(inPts || []), ...(outPts || [])];
+  if (all.length < 2) {
+    return `<div class="chart-empty">Недостаточно данных за выбранный период</div>`;
+  }
+  const tMin = Math.min(...all.map((p) => p.t));
+  const tMax = Math.max(...all.map((p) => p.t));
+  const tSpan = Math.max(1, tMax - tMin);
+  const yMaxRaw = Math.max(...all.map((p) => Number(p.v)));
+  const yMax = yMaxRaw > 0 ? yMaxRaw * 1.15 : 1;
+
+  const w = 420;
+  const h = 148;
+  const padL = 54;
+  const padR = 12;
+  const padT = 12;
+  const padB = 24;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const xOf = (t) => padL + ((t - tMin) / tSpan) * plotW;
+  const yOf = (v) => padT + plotH - (Number(v) / yMax) * plotH;
+
+  const poly = (pts, color) => {
+    if (!pts || pts.length < 2) return "";
+    const lp = pts.map((p) => `${xOf(p.t).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(" ");
+    return `<polyline points="${lp}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  };
+  const midY = padT + plotH / 2;
+  const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
+      <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+      <line x1="${padL}" y1="${midY}" x2="${w - padR}" y2="${midY}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+      <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="var(--border-strong)" stroke-width="1"/>
+      ${poly(inPts, "#06b6d4")}
+      ${poly(outPts, "#8b5cf6")}
+      <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${esc(fmtVal(yMax))}</text>
+      <text x="${padL - 6}" y="${midY + 3.5}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${esc(fmtVal(yMax / 2))}</text>
+      <text x="${padL - 6}" y="${padT + plotH + 3}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0</text>
+      <text x="${padL}" y="${h - 6}" text-anchor="start" font-size="10.5" fill="var(--text-muted)">${fmtTime(tMin)}</text>
+      <text x="${w - padR}" y="${h - 6}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtTime(tMax)}</text>
+    </svg>`;
+}
+
+function networkChartCardHtml(ifc) {
+  const inLast = ifc.in_points?.length ? fmtBps(ifc.in_points[ifc.in_points.length - 1].v) : "—";
+  const outLast = ifc.out_points?.length ? fmtBps(ifc.out_points[ifc.out_points.length - 1].v) : "—";
+  return `
+    <div class="chart-card">
+      <div class="chart-header">
+        <span class="chart-title-wrap">
+          <span class="chart-title">Сеть: ${esc(ifc.name)}</span>
+        </span>
+        <span class="chart-stats">
+          <span style="color:#06b6d4">↓ ${esc(inLast)}</span> · <span style="color:#8b5cf6">↑ ${esc(outLast)}</span>
+        </span>
+      </div>
+      ${buildDualLineChartSvg(ifc.in_points, ifc.out_points, fmtBps)}
+    </div>`;
+}
+
+function fmtForecast(fc) {
+  if (!fc) return `<span class="muted">—</span>`;
+  if (fc.status === "full") return `<span class="badge crit">Заполнен</span>`;
+  if (fc.status === "growing" && fc.eta_hours !== null) {
+    const h = Number(fc.eta_hours);
+    const label = h < 48 ? `~${Math.round(h)} ч до 100%` : `~${(h / 24).toFixed(1)} д до 100%`;
+    const cls = h < 24 ? "crit" : h < 72 ? "warn" : "info";
+    return `<span class="badge ${cls}" title="+${fc.rate_pct_h}%/ч">${label}</span>`;
+  }
+  if (fc.status === "freeing") return `<span class="badge ok">Освобождается</span>`;
+  return `<span class="badge">Стабильно</span>`;
+}
+
 window.openHostDetail = async function (hostid, hours = null) {
   if (hours !== null) state.activeHostHours = hours;
   state.activeHostDetail = hostid;
@@ -1173,7 +1248,22 @@ function renderHostDetail(d) {
     ? `${sum.load_1 ?? "—"} / ${sum.load_5 ?? "—"} / ${sum.load_15 ?? "—"}`
     : "—";
 
+  const swapSub = sum.swap_total_bytes
+    ? `${fmtBytes(sum.swap_used_bytes)} / ${fmtBytes(sum.swap_total_bytes)}`
+    : "";
+  const swapCardHtml = (sum.swap_pct !== null && sum.swap_pct !== undefined)
+    ? `<div class="hd-kpi">
+        <div class="hd-kpi-label">Swap / Pagefile</div>
+        <div class="hd-kpi-value">${sum.swap_pct.toFixed(1)}%</div>
+        <div class="hd-kpi-sub">${esc(swapSub)}</div>
+      </div>`
+    : "";
+  const rebootBannerHtml = (sum.uptime_sec !== null && sum.uptime_sec !== undefined && sum.uptime_sec > 0 && sum.uptime_sec < 86400)
+    ? `<div class="alert-banner warning">⚠️ Хост перезагружался недавно — Uptime всего <strong>${esc(fmtUptime(sum.uptime_sec))}</strong></div>`
+    : "";
+
   const kpisHtml = `
+    ${rebootBannerHtml}
     <div class="hd-kpi-grid">
       <div class="hd-kpi">
         <div class="hd-kpi-label">CPU</div>
@@ -1184,6 +1274,7 @@ function renderHostDetail(d) {
         <div class="hd-kpi-value">${sum.ram_pct !== null && sum.ram_pct !== undefined ? `${sum.ram_pct.toFixed(1)}%` : "—"}</div>
         <div class="hd-kpi-sub">${esc(ramSub)}</div>
       </div>
+      ${swapCardHtml}
       <div class="hd-kpi">
         ${loadKpiInner(sum)}
       </div>
@@ -1210,6 +1301,8 @@ function renderHostDetail(d) {
       chartCardHtml(`Заполненность ${entry.mount} (%)`, entry.points, "%", diskSpaceColors[idx % diskSpaceColors.length], true)
     )
     .join("");
+  const netIfaces = Array.isArray(d.charts?.network_by_iface) ? d.charts.network_by_iface : [];
+  const netChartsHtml = netIfaces.map((ifc) => networkChartCardHtml(ifc)).join("");
   const chartsHtml = `
     <div class="hd-charts-grid">
       ${chartCardHtml("CPU (%)", d.charts?.cpu, "%", "#3b82f6", true)}
@@ -1217,6 +1310,7 @@ function renderHostDetail(d) {
       ${d.charts?.load?.length ? chartCardHtml("Load Avg (1m)", d.charts.load, "", "#f59e0b", false) : ""}
       ${diskIoChartsHtml}
       ${diskSpaceChartsHtml}
+      ${netChartsHtml}
     </div>`;
 
   const diskWarn = ov.disk_warn ?? s.disk_warn ?? 85;
@@ -1224,7 +1318,7 @@ function renderHostDetail(d) {
   const disks = d.disks || [];
   const disksHtml = disks.length
     ? `<div class="table-wrap"><table class="data-table">
-        <thead><tr><th>Точка монтирования</th><th>Занято</th><th>Использовано</th><th>Свободно</th><th>Всего</th></tr></thead>
+        <thead><tr><th>Точка монтирования</th><th>Занято</th><th>Использовано</th><th>Свободно</th><th>Всего</th><th>Прогноз</th></tr></thead>
         <tbody>
           ${disks.map((dk) => `<tr>
             <td><code>${esc(dk.mount)}</code></td>
@@ -1232,6 +1326,7 @@ function renderHostDetail(d) {
             <td>${fmtBytes(dk.used_bytes)}</td>
             <td><strong>${fmtBytes(dk.free_bytes)}</strong></td>
             <td>${fmtBytes(dk.total_bytes)}</td>
+            <td>${fmtForecast(dk.forecast)}</td>
           </tr>`).join("")}
         </tbody>
       </table></div>`
@@ -1242,18 +1337,25 @@ function renderHostDetail(d) {
     if (iops !== null && iops !== undefined) return `${Number(iops).toFixed(iops >= 10 ? 1 : 2)} ${unit}`;
     return "—";
   };
+  const fmtAwait = (r, w) => {
+    if ((r === null || r === undefined) && (w === null || w === undefined)) return "—";
+    const rv = r !== null && r !== undefined ? `${Number(r).toFixed(2)}` : "—";
+    const wv = w !== null && w !== undefined ? `${Number(w).toFixed(2)}` : "—";
+    return `${rv} / ${wv} ms`;
+  };
   const diskIo = d.disk_io || [];
   const diskIoHtml = diskIo.length
     ? `<div class="hd-section">
         <h4>Нагрузка на диски (Disk I/O, ${diskIo.length})</h4>
         <div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Устройство / диск</th><th>Загрузка</th><th>Чтение</th><th>Запись</th><th>Очередь</th></tr></thead>
+          <thead><tr><th>Устройство / диск</th><th>Загрузка</th><th>Чтение</th><th>Запись</th><th>Задержка R/W</th><th>Очередь</th></tr></thead>
           <tbody>
             ${diskIo.map((dio) => `<tr>
               <td><code>${esc(dio.device)}</code></td>
               <td>${meterHtml(dio.util_pct, 75, 90)}</td>
               <td>${fmtDiskRate(dio.read_bps, dio.read_iops, "r/s")}</td>
               <td>${fmtDiskRate(dio.write_bps, dio.write_iops, "w/s")}</td>
+              <td><code>${fmtAwait(dio.read_await_ms, dio.write_await_ms)}</code></td>
               <td>${dio.queue !== null && dio.queue !== undefined ? esc(dio.queue) : "—"}</td>
             </tr>`).join("")}
           </tbody>
@@ -1325,6 +1427,46 @@ function renderHostDetail(d) {
       </div>`
     : "";
 
+  const services = d.services || [];
+  const servicesHtml = services.length
+    ? `<div class="hd-section">
+        <h4>Службы (${services.length})</h4>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Статус</th><th>Служба</th><th>Ключ</th></tr></thead>
+          <tbody>
+            ${services.map((svc) => `<tr>
+              <td><span class="badge ${svc.running ? "ok" : "down"}">${esc(svc.state_label)}</span></td>
+              <td>${esc(svc.name)}</td>
+              <td><code>${esc(svc.key)}</code></td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>
+      </div>`
+    : "";
+
+  const recentEvents = d.recent_events || [];
+  const eventsHtml = recentEvents.length
+    ? `<div class="hd-section">
+        <h4>История проблем и событий (${recentEvents.length})</h4>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Время</th><th>Статус</th><th>Важность</th><th>Событие</th></tr></thead>
+          <tbody>
+            ${recentEvents.map((ev) => {
+              const prio = Number(ev.severity || 0);
+              const sCls = prio >= 4 ? "crit" : prio >= 2 ? "warn" : "info";
+              const stCls = ev.status === "PROBLEM" ? "down" : "ok";
+              return `<tr>
+                <td class="muted" style="white-space:nowrap">${fmtUnix(ev.clock)}</td>
+                <td><span class="badge ${stCls}">${esc(ev.status)}</span></td>
+                <td><span class="badge ${sCls}">${esc(SEV_NAMES[prio] || prio)}</span></td>
+                <td>${esc(ev.name)}</td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table></div>
+      </div>`
+    : "";
+
   document.getElementById("hdBody").innerHTML = `
     ${kpisHtml}
     ${chartsHtml}
@@ -1337,6 +1479,8 @@ function renderHostDetail(d) {
       <h4>Активные триггеры (${triggers.length})</h4>
       ${triggersHtml}
     </div>
+    ${servicesHtml}
+    ${eventsHtml}
     ${secondaryGrid}
     ${metricsHtml}
   `;

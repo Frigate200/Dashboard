@@ -347,6 +347,10 @@ class ZabbixClient:
             "ram_total_bytes": None,
             "ram_available_bytes": None,
             "ram_used_bytes": None,
+            "swap_total_bytes": None,
+            "swap_free_bytes": None,
+            "swap_used_bytes": None,
+            "swap_pct": None,
             "load_1": None,
             "load_5": None,
             "load_15": None,
@@ -363,6 +367,8 @@ class ZabbixClient:
         disk_space_chart_items: Dict[str, Dict[str, Any]] = {}
         disk_io_map: Dict[str, Dict[str, Any]] = {}
         net_map: Dict[str, Dict[str, Any]] = {}
+        net_chart_items: Dict[str, Dict[str, Optional[Dict[str, Any]]]] = {}
+        services_list: List[Dict[str, Any]] = []
         all_numeric_metrics: List[Dict[str, Any]] = []
 
         def _get_disk_io(dev: str) -> Dict[str, Any]:
@@ -374,6 +380,8 @@ class ZabbixClient:
                     "write_bps": None,
                     "read_iops": None,
                     "write_iops": None,
+                    "read_await_ms": None,
+                    "write_await_ms": None,
                     "queue": None,
                 }
             return disk_io_map[dev]
@@ -419,6 +427,14 @@ class ZabbixClient:
                 summary["ram_available_bytes"] = max(0.0, val)
             elif key == "vm.memory.size[used]" and val is not None:
                 summary["ram_used_bytes"] = max(0.0, val)
+            elif key == "system.swap.size[,total]" and val is not None:
+                summary["swap_total_bytes"] = max(0.0, val)
+            elif key == "system.swap.size[,free]" and val is not None:
+                summary["swap_free_bytes"] = max(0.0, val)
+            elif key == "system.swap.size[,pfree]" and val is not None:
+                summary["swap_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
+            elif "\\paging file(_total)\\% usage" in key.lower() and val is not None:
+                summary["swap_pct"] = round(max(0.0, min(100.0, val)), 1)
             elif "processor queue length" in key.lower() and val is not None:
                 summary["cpu_queue"] = round(val, 2)
             elif key.startswith("system.cpu.load["):
@@ -471,6 +487,10 @@ class ZabbixClient:
                 elif key.startswith("vfs.dev.write.rate["):
                     if dio["write_bps"] is None:
                         dio["write_bps"] = round(val, 1)
+                elif key.startswith("vfs.dev.read.await["):
+                    dio["read_await_ms"] = round(max(0.0, val), 2)
+                elif key.startswith("vfs.dev.write.await["):
+                    dio["write_await_ms"] = round(max(0.0, val), 2)
             elif ("\\PhysicalDisk(" in key or "\\LogicalDisk(" in key) and val is not None:
                 m_dev = re.search(r"\\(?:Physical|Logical)Disk\(([^)]+)\)\\([^\",]+)", key)
                 if m_dev:
@@ -496,6 +516,10 @@ class ZabbixClient:
                         dio["read_iops"] = round(max(0.0, val), 2)
                     elif "disk writes/sec" in counter:
                         dio["write_iops"] = round(max(0.0, val), 2)
+                    elif "avg. disk sec/read" in counter:
+                        dio["read_await_ms"] = round(max(0.0, val * 1000.0), 2)
+                    elif "avg. disk sec/write" in counter:
+                        dio["write_await_ms"] = round(max(0.0, val * 1000.0), 2)
                     elif "current disk queue length" in counter:
                         dio["queue"] = round(max(0.0, val), 2)
             elif key.startswith("net.if.in[") or key.startswith("net.if.out["):
@@ -503,10 +527,37 @@ class ZabbixClient:
                     if_name = _extract_mount(key)
                     if if_name not in net_map:
                         net_map[if_name] = {"name": if_name, "in_bps": None, "out_bps": None, "units": item.get("units") or "bps"}
+                    if if_name not in net_chart_items:
+                        net_chart_items[if_name] = {"in": None, "out": None}
                     if key.startswith("net.if.in["):
                         net_map[if_name]["in_bps"] = round(val, 1)
+                        if net_chart_items[if_name]["in"] is None or ",bytes]" not in key:
+                            net_chart_items[if_name]["in"] = item
                     else:
                         net_map[if_name]["out_bps"] = round(val, 1)
+                        if net_chart_items[if_name]["out"] is None or ",bytes]" not in key:
+                            net_chart_items[if_name]["out"] = item
+            elif key.startswith("service.info[") and ",state]" in key and val is not None:
+                svc_name = _extract_mount(key)
+                # Windows service.info state: 0=Running, 6=Stopped, 7=Unknown, etc.
+                state_code = int(val)
+                services_list.append({
+                    "name": item.get("name") or svc_name,
+                    "key": svc_name,
+                    "running": state_code == 0,
+                    "state_code": state_code,
+                    "state_label": _WIN_SERVICE_STATES.get(state_code, f"State {state_code}"),
+                })
+            elif key.startswith("systemd.unit.info[") and val is not None:
+                svc_name = _extract_mount(key)
+                state_code = int(val)
+                services_list.append({
+                    "name": item.get("name") or svc_name,
+                    "key": svc_name,
+                    "running": state_code == 1,
+                    "state_code": state_code,
+                    "state_label": "Active" if state_code == 1 else "Inactive",
+                })
 
             # Collect a compact list of key numeric items (for "other metrics" table)
             if val is not None and not key.startswith("vfs.fs.") and not key.startswith("net.if.") and len(all_numeric_metrics) < 30:
@@ -518,9 +569,13 @@ class ZabbixClient:
                         "units": item.get("units") or "",
                     })
 
-        # Fill computed RAM bytes
+        # Fill computed RAM & swap bytes
         if summary["ram_used_bytes"] is None and summary["ram_total_bytes"] and summary["ram_available_bytes"] is not None:
             summary["ram_used_bytes"] = max(0.0, summary["ram_total_bytes"] - summary["ram_available_bytes"])
+        if summary["swap_used_bytes"] is None and summary["swap_total_bytes"] and summary["swap_free_bytes"] is not None:
+            summary["swap_used_bytes"] = max(0.0, summary["swap_total_bytes"] - summary["swap_free_bytes"])
+        if summary["swap_pct"] is None and summary["swap_total_bytes"] and summary["swap_used_bytes"] is not None:
+            summary["swap_pct"] = round(max(0.0, min(100.0, (summary["swap_used_bytes"] / summary["swap_total_bytes"]) * 100.0)), 1)
 
         # Fill computed disk free/used/pct values symmetrically
         disks: List[Dict[str, Any]] = []
@@ -556,6 +611,7 @@ class ZabbixClient:
             "disk_io_label": "",
             "disk_io_by_device": [],
             "disk_space_by_mount": [],
+            "network_by_iface": [],
         }
 
         if cpu_item:
@@ -589,11 +645,12 @@ class ZabbixClient:
             charts["disk_io"] = charts["disk_io_by_device"][0]["points"]
             charts["disk_io_label"] = charts["disk_io_by_device"][0]["device"]
 
-        # Fetch separate space utilization (%) history for each mount point
+        # Fetch separate space utilization (%) history + linear fill forecast for each mount point
         for d_info in disks:
             mount = d_info["mount"]
             cfg = disk_space_chart_items.get(mount)
             if not cfg:
+                d_info["forecast"] = None
                 continue
             sp_pts = await self._fetch_history_series(cfg["item"], time_from)
             if cfg["mode"] == "pfree":
@@ -601,6 +658,54 @@ class ZabbixClient:
             else:
                 pts = [{"t": p["t"], "v": round(max(0.0, min(100.0, p["v"])), 1)} for p in sp_pts]
             charts["disk_space_by_mount"].append({"mount": mount, "points": pts})
+            d_info["forecast"] = _forecast_disk_full(pts, d_info.get("used_pct"))
+
+        # Fetch network In/Out history (up to 4 busiest interfaces)
+        top_ifaces = sorted(
+            net_map.values(),
+            key=lambda x: (x["in_bps"] or 0.0) + (x["out_bps"] or 0.0),
+            reverse=True,
+        )[:4]
+        for ifc in top_ifaces:
+            iname = ifc["name"]
+            citems = net_chart_items.get(iname) or {}
+            in_pts = await self._fetch_history_series(citems["in"], time_from) if citems.get("in") else []
+            out_pts = await self._fetch_history_series(citems["out"], time_from) if citems.get("out") else []
+            if in_pts or out_pts:
+                charts["network_by_iface"].append({
+                    "name": iname,
+                    "in_points": in_pts,
+                    "out_points": out_pts,
+                })
+
+        # Sort services: stopped/problem ones first
+        services_list.sort(key=lambda s: (0 if not s["running"] else 1, s["name"].lower()))
+
+        # Fetch recent problem/recovery events for this host
+        recent_events: List[Dict[str, Any]] = []
+        try:
+            raw_events = await self.call(
+                "event.get",
+                {
+                    "output": ["eventid", "name", "severity", "clock", "value"],
+                    "hostids": [str(hostid)],
+                    "source": 0,
+                    "object": 0,
+                    "sortfield": ["clock", "eventid"],
+                    "sortorder": "DESC",
+                    "limit": 12,
+                },
+            ) or []
+            for ev in raw_events:
+                recent_events.append({
+                    "eventid": str(ev.get("eventid", "")),
+                    "name": ev.get("name") or "",
+                    "severity": int(ev.get("severity", 0)),
+                    "clock": int(ev.get("clock", 0)),
+                    "status": "PROBLEM" if str(ev.get("value")) == "1" else "RESOLVED",
+                })
+        except ZabbixError:
+            recent_events = []
 
         # Active triggers for this host
         raw_triggers = await self.call(
@@ -647,6 +752,8 @@ class ZabbixClient:
             "disks": disks,
             "disk_io": disk_io_list,
             "interfaces": sorted(net_map.values(), key=lambda x: x["name"]),
+            "services": services_list,
+            "recent_events": recent_events,
             "metrics": all_numeric_metrics,
             "triggers": triggers,
             "charts": charts,
@@ -687,6 +794,47 @@ class ZabbixClient:
             step = len(pts) / max_points
             pts = [pts[int(i * step)] for i in range(max_points - 1)] + [pts[-1]]
         return pts
+
+
+_WIN_SERVICE_STATES = {
+    0: "Running",
+    1: "Paused",
+    2: "Start pending",
+    3: "Pause pending",
+    4: "Continue pending",
+    5: "Stop pending",
+    6: "Stopped",
+    7: "Unknown",
+    255: "No such service",
+}
+
+
+def _forecast_disk_full(points: List[Dict[str, Any]], current_pct: Optional[float]) -> Optional[Dict[str, Any]]:
+    """Simple linear regression ETA until disk reaches 100%."""
+    if not points or len(points) < 6:
+        return None
+    t0 = points[0]["t"]
+    xs = [(p["t"] - t0) / 3600.0 for p in points]  # hours
+    ys = [float(p["v"]) for p in points]
+    span_h = xs[-1] - xs[0]
+    if span_h < 0.25:
+        return None
+    n = len(xs)
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    denom = sum((x - mx) ** 2 for x in xs)
+    if denom <= 0:
+        return None
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom  # pct per hour
+    if slope > 0.05:
+        cur = float(current_pct) if current_pct is not None else ys[-1]
+        if cur >= 100.0:
+            return {"status": "full", "rate_pct_h": round(slope, 2), "eta_hours": 0.0}
+        eta_h = (100.0 - cur) / slope
+        return {"status": "growing", "rate_pct_h": round(slope, 2), "eta_hours": round(eta_h, 1)}
+    if slope < -0.05:
+        return {"status": "freeing", "rate_pct_h": round(slope, 2), "eta_hours": None}
+    return {"status": "stable", "rate_pct_h": round(slope, 2), "eta_hours": None}
 
 
 def _safe_float(val: Any) -> Optional[float]:
