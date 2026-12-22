@@ -195,6 +195,11 @@
               <span>THREAD_ID (топик супергруппы, опц.)</span>
               <input type="text" class="input" id="tg_thread_id" placeholder="Например: 42" />
             </label>
+            <label class="field span-2">
+              <span>PROXY (опционально: HTTP / SOCKS5, например для VLESS)</span>
+              <input type="text" class="input" id="tg_proxy" placeholder="http://127.0.0.1:10809 или socks5://127.0.0.1:10808" />
+              <small class="hint">Если VLESS слушает на <code>127.0.0.1</code> хоста, включите <code>network_mode: host</code> в <code>docker-compose.yml</code>.</small>
+            </label>
             <label class="field checkbox-field span-2">
               <input type="checkbox" id="tg_send_recovery" />
               <span>Отправлять RECOVERY-сообщения при восстановлении</span>

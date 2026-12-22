@@ -76,6 +76,7 @@ class TestTelegramPayload(BaseModel):
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
     telegram_thread_id: Optional[str] = None
+    telegram_proxy: Optional[str] = None
     message: Optional[str] = None
 
 
@@ -183,6 +184,7 @@ async def test_telegram(payload: Optional[TestTelegramPayload] = Body(default=No
 
     chat_id = (p.telegram_chat_id if p.telegram_chat_id is not None else stored.get("telegram_chat_id", "")).strip()
     thread_id = (p.telegram_thread_id if p.telegram_thread_id is not None else stored.get("telegram_thread_id", "")).strip() or None
+    proxy = (p.telegram_proxy if p.telegram_proxy is not None else stored.get("telegram_proxy", "")).strip() or None
 
     if not token:
         raise HTTPException(status_code=400, detail="Укажите Telegram Bot Token")
@@ -195,7 +197,7 @@ async def test_telegram(payload: Optional[TestTelegramPayload] = Body(default=No
         f"Подключение к Telegram работает корректно.\n"
         f"Время: <code>{html.escape(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}</code>"
     )
-    client = TelegramClient(bot_token=token)
+    client = TelegramClient(bot_token=token, proxy=proxy)
     ok, err, attempts = await client.send_message(chat_id=chat_id, text=text, thread_id=thread_id, max_retries=2)
     db.add_alert_history(
         dedup_key="test:telegram:info",
@@ -230,7 +232,8 @@ async def telegram_info(payload: Optional[TestTelegramPayload] = Body(default=No
     if not token:
         raise HTTPException(status_code=400, detail="Укажите Telegram Bot Token")
 
-    client = TelegramClient(bot_token=token)
+    proxy = (p.telegram_proxy if p.telegram_proxy is not None else stored.get("telegram_proxy", "")).strip() or None
+    client = TelegramClient(bot_token=token, proxy=proxy)
     try:
         me = await client.get_me()
         chats = await client.get_recent_chats()

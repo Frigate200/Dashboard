@@ -72,6 +72,7 @@ class AlertEngine:
             try:
                 settings = db.get_raw_settings()
                 token = (settings.get("telegram_bot_token") or "").strip()
+                proxy = (settings.get("telegram_proxy") or "").strip() or None
                 if not token:
                     await asyncio.sleep(5)
                     continue
@@ -80,7 +81,7 @@ class AlertEngine:
                     self._last_tg_token = token
                     self._last_tg_update_id = None
 
-                tg_client = TelegramClient(token, timeout=15.0)
+                tg_client = TelegramClient(token, proxy=proxy, timeout=15.0)
                 offset = (self._last_tg_update_id + 1) if self._last_tg_update_id is not None else None
                 updates = await tg_client.get_updates_raw(offset=offset, timeout=5, limit=20)
 
@@ -472,7 +473,10 @@ class AlertEngine:
         send_recovery = bool(settings.get("telegram_send_recovery", True))
         quiet_active, quiet_mode = _check_quiet_hours(settings)
 
-        tg_client = TelegramClient(settings.get("telegram_bot_token", ""))
+        tg_client = TelegramClient(
+            settings.get("telegram_bot_token", ""),
+            proxy=settings.get("telegram_proxy") or None,
+        )
         chat_id = str(settings.get("telegram_chat_id", "")).strip()
         thread_id = str(settings.get("telegram_thread_id", "")).strip() or None
         zbx_url = (settings.get("zabbix_url") or "").strip().rstrip("/")

@@ -279,6 +279,7 @@ async function loadSettings() {
     document.getElementById("tg_token").value = s.telegram_bot_token || "";
     document.getElementById("tg_chat_id").value = s.telegram_chat_id || "";
     document.getElementById("tg_thread_id").value = s.telegram_thread_id || "";
+    document.getElementById("tg_proxy").value = s.telegram_proxy || "";
     document.getElementById("tg_send_recovery").checked = !!s.telegram_send_recovery;
     const tBadge = document.getElementById("telegramTokenBadge");
     tBadge.textContent = s.has_telegram_token ? "Токен сохранён" : "Токен не задан";
@@ -369,6 +370,7 @@ function setupForms() {
       telegram_bot_token: document.getElementById("tg_token").value,
       telegram_chat_id: document.getElementById("tg_chat_id").value,
       telegram_thread_id: document.getElementById("tg_thread_id").value,
+      telegram_proxy: document.getElementById("tg_proxy").value,
       telegram_send_recovery: document.getElementById("tg_send_recovery").checked,
     }, "Настройки Telegram сохранены");
   });
@@ -385,6 +387,7 @@ function setupForms() {
           telegram_bot_token: document.getElementById("tg_token").value,
           telegram_chat_id: document.getElementById("tg_chat_id").value,
           telegram_thread_id: document.getElementById("tg_thread_id").value,
+          telegram_proxy: document.getElementById("tg_proxy").value,
         }),
       });
       box.classList.add("ok");
@@ -405,6 +408,7 @@ function setupForms() {
         method: "POST",
         body: JSON.stringify({
           telegram_bot_token: document.getElementById("tg_token").value,
+          telegram_proxy: document.getElementById("tg_proxy").value,
         }),
       });
       const bot = res.bot || {};

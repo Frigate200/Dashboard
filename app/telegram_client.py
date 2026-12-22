@@ -14,10 +14,17 @@ class TelegramError(RuntimeError):
 class TelegramClient:
     """Async Telegram Bot API client with retry/backoff for 429 and transient errors."""
 
-    def __init__(self, bot_token: str, timeout: float = 15.0) -> None:
+    def __init__(self, bot_token: str, proxy: Optional[str] = None, timeout: float = 15.0) -> None:
         self.bot_token = (bot_token or "").strip()
+        self.proxy = (proxy or "").strip() or None
         self.timeout = timeout
         self.base_url = f"https://api.telegram.org/bot{self.bot_token}" if self.bot_token else ""
+
+    def _client(self) -> httpx.AsyncClient:
+        kwargs: Dict[str, Any] = {"timeout": self.timeout}
+        if self.proxy:
+            kwargs["proxy"] = self.proxy
+        return httpx.AsyncClient(**kwargs)
 
     async def get_me(self) -> Dict[str, Any]:
         if not self.bot_token:
@@ -91,7 +98,7 @@ class TelegramClient:
         last_err = ""
         for attempt in range(1, max_retries + 1):
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with self._client() as client:
                     resp = await client.post(f"{self.base_url}/sendMessage", json=payload)
 
                 if resp.status_code == 200:
@@ -137,7 +144,7 @@ class TelegramClient:
 
     async def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._client() as client:
                 resp = await client.request(method, f"{self.base_url}{path}", params=params)
                 data = resp.json()
         except httpx.HTTPError as exc:

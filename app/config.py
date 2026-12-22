@@ -31,6 +31,7 @@ def get_env_defaults() -> dict:
         "telegram_bot_token": os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
         "telegram_chat_id": os.getenv("TELEGRAM_CHAT_ID", "").strip(),
         "telegram_thread_id": os.getenv("TELEGRAM_THREAD_ID", "").strip(),
+        "telegram_proxy": os.getenv("TELEGRAM_PROXY", "").strip(),
         "telegram_parse_mode": "HTML",
         "telegram_language": os.getenv("TELEGRAM_LANGUAGE", "ru").strip() or "ru",
         "telegram_send_recovery": _bool_env("TELEGRAM_SEND_RECOVERY", True),
