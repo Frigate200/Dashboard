@@ -2,6 +2,7 @@ import asyncio
 import html
 import logging
 import time
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -31,6 +32,8 @@ class AlertEngine:
         self._lock = asyncio.Lock()
         self._last_tg_update_id: Optional[int] = None
         self._last_tg_token: str = ""
+        # In-memory sparkline history: hostid -> {"cpu": deque, "ram": deque}
+        self._history: Dict[str, Dict[str, deque]] = {}
 
         # In-memory dashboard cache
         self.last_snapshot: Dict[str, Any] = {
@@ -157,6 +160,9 @@ class AlertEngine:
         hosts_enriched = []
         for h in self.last_snapshot.get("hosts", []):
             hc = dict(h)
+            hist = self._history.get(h["hostid"]) or {}
+            hc["spark_cpu"] = list(hist.get("cpu", []))
+            hc["spark_ram"] = list(hist.get("ram", []))
             hc["has_override"] = h["hostid"] in overrides
             hc["override"] = overrides.get(h["hostid"])
             hc["muted"] = any(
@@ -236,6 +242,7 @@ class AlertEngine:
                 self._last_fetch_ts = time.monotonic()
                 self.last_poll_status = "ok"
                 self.last_poll_error = ""
+                self._record_history(snap.get("hosts", []))
             except ZabbixError as exc:
                 self.last_snapshot["error"] = str(exc)
                 self.last_snapshot["updated_at"] = db.utc_now_iso()
@@ -248,6 +255,20 @@ class AlertEngine:
 
             if evaluate_alerts:
                 await self._evaluate_and_notify(settings, snap.get("hosts", []), snap.get("triggers", []))
+
+    def _record_history(self, hosts: List[Dict[str, Any]]) -> None:
+        seen = set()
+        for h in hosts:
+            hid = h["hostid"]
+            seen.add(hid)
+            bucket = self._history.setdefault(hid, {"cpu": deque(maxlen=60), "ram": deque(maxlen=60)})
+            if h.get("cpu_pct") is not None:
+                bucket["cpu"].append(h["cpu_pct"])
+            if h.get("ram_pct") is not None:
+                bucket["ram"].append(h["ram_pct"])
+        for hid in list(self._history.keys()):
+            if hid not in seen:
+                del self._history[hid]
 
     async def _evaluate_and_notify(
         self,

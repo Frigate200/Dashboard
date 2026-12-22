@@ -6,6 +6,7 @@ const state = {
   activeHostDetail: null,
   activeHostHours: 24,
   hostFilter: "all",
+  hostView: localStorage.getItem("hostView") === "table" ? "table" : "cards",
   chartSeq: 0,
 };
 
@@ -261,6 +262,66 @@ function hostMatchesFilter(h, s) {
   return true;
 }
 
+function ringGauge(value, warn, crit, label) {
+  if (value === null || value === undefined) {
+    return `<div class="ring ring-empty"><svg viewBox="0 0 64 64"><circle class="ring-bg" cx="32" cy="32" r="26"/></svg><span class="ring-val">—</span><span class="ring-label">${label}</span></div>`;
+  }
+  const v = Math.max(0, Math.min(100, Number(value)));
+  const cls = v >= crit ? "crit" : v >= warn ? "warn" : "ok";
+  const C = 2 * Math.PI * 26;
+  const dash = (v / 100) * C;
+  return `<div class="ring ring-${cls}">
+    <svg viewBox="0 0 64 64">
+      <circle class="ring-bg" cx="32" cy="32" r="26"/>
+      <circle class="ring-fg" cx="32" cy="32" r="26" stroke-dasharray="${dash.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 32 32)"/>
+    </svg>
+    <span class="ring-val">${Math.round(v)}<small>%</small></span>
+    <span class="ring-label">${label}</span>
+  </div>`;
+}
+
+function sparkSvg(cpu, ram) {
+  const line = (arr, color) => {
+    if (!arr || arr.length < 2) return "";
+    const w = 160, h = 34;
+    const pts = arr.map((v, i) => `${((i / (arr.length - 1)) * w).toFixed(1)},${(h - 2 - (Math.max(0, Math.min(100, v)) / 100) * (h - 4)).toFixed(1)}`).join(" ");
+    return `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+  };
+  const body = line(ram, "#10b981") + line(cpu, "#3b82f6");
+  if (!body) return `<div class="spark-empty">История копится…</div>`;
+  return `<svg class="spark" viewBox="0 0 160 34" preserveAspectRatio="none">${body}</svg>`;
+}
+
+function hostCardHtml(h, s) {
+  const ov = h.override || {};
+  const st = h.availability_status;
+  const badge = st === "up" ? `<span class="badge ok">UP</span>` : st === "down" ? `<span class="badge down">DOWN</span>` : `<span class="badge">UNKNOWN</span>`;
+  const extra = [
+    h.has_override ? `<span class="badge info">Override</span>` : "",
+    h.muted ? `<span class="badge warn">Muted</span>` : "",
+  ].filter(Boolean).join(" ");
+  return `<div class="host-card host-${st}" onclick="openHostDetail('${esc(h.hostid)}')">
+    <div class="host-card-head">
+      <div class="host-card-title">
+        <strong>${esc(h.name)}</strong>
+        <code>${esc(h.ip || "—")}</code>
+      </div>
+      ${badge}
+    </div>
+    <div class="host-card-badges">${extra}</div>
+    <div class="rings">
+      ${ringGauge(h.cpu_pct, ov.cpu_warn ?? s.cpu_warn ?? 80, ov.cpu_crit ?? s.cpu_crit ?? 95, "CPU")}
+      ${ringGauge(h.ram_pct, ov.ram_warn ?? s.ram_warn ?? 85, ov.ram_crit ?? s.ram_crit ?? 95, "RAM")}
+      ${ringGauge(h.max_disk_pct, ov.disk_warn ?? s.disk_warn ?? 85, ov.disk_crit ?? s.disk_crit ?? 95, "Диск")}
+    </div>
+    <div class="spark-wrap">${sparkSvg(h.spark_cpu, h.spark_ram)}<div class="spark-legend"><span class="dot-cpu"></span>CPU <span class="dot-ram"></span>RAM</div></div>
+    <div class="host-card-actions" onclick="event.stopPropagation()">
+      <button class="btn btn-secondary btn-sm" onclick="openOverrideModal('${esc(h.hostid)}', '${esc(h.name)}')">Пороги</button>
+      <button class="btn btn-secondary btn-sm" onclick="openMuteModal('host', '${esc(h.hostid)}', '${esc(h.name)}')">Mute</button>
+    </div>
+  </div>`;
+}
+
 function renderHostsTable(hosts) {
   const query = (document.getElementById("hostSearch").value || "").trim().toLowerCase();
   const s = state.settings || {};
@@ -275,6 +336,20 @@ function renderHostsTable(hosts) {
   });
 
   const tbody = document.getElementById("hostsTableBody");
+  const grid = document.getElementById("hostsGrid");
+  const tableWrap = document.getElementById("hostsTableWrap");
+  const isCards = state.hostView === "cards";
+  grid.classList.toggle("hidden", !isCards);
+  tableWrap.classList.toggle("hidden", isCards);
+  document.querySelectorAll("#hostViewToggle .view-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === state.hostView));
+
+  if (isCards) {
+    grid.innerHTML = filtered.length
+      ? filtered.map((h) => hostCardHtml(h, s)).join("")
+      : `<div class="empty-cell" style="grid-column:1/-1">Хосты не найдены</div>`;
+    return;
+  }
+
   if (!filtered.length) {
     tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Хосты не найдены</td></tr>`;
     return;
@@ -1201,6 +1276,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (state.activeHostDetail) {
         openHostDetail(state.activeHostDetail, Number(btn.dataset.hours));
       }
+    });
+  });
+
+  document.querySelectorAll("#hostViewToggle .view-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.hostView = btn.dataset.view === "table" ? "table" : "cards";
+      localStorage.setItem("hostView", state.hostView);
+      if (state.dashboard) renderHostsTable(state.dashboard.hosts || []);
     });
   });
 

@@ -164,6 +164,14 @@
               <button type="button" class="filter-pill" data-filter="down">Офлайн</button>
               <button type="button" class="filter-pill" data-filter="alert">С нагрузкой</button>
             </div>
+            <div class="view-toggle" id="hostViewToggle" role="tablist" aria-label="Вид списка">
+              <button type="button" class="view-btn active" data-view="cards" title="Карточки">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+              </button>
+              <button type="button" class="view-btn" data-view="table" title="Таблица">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+              </button>
+            </div>
             <div class="search-wrap">
               <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="11" cy="11" r="8"/>
@@ -173,7 +181,8 @@
             </div>
           </div>
         </div>
-        <div class="table-wrap">
+        <div id="hostsGrid" class="hosts-grid"></div>
+        <div class="table-wrap hidden" id="hostsTableWrap">
           <table class="data-table">
             <thead>
               <tr>
