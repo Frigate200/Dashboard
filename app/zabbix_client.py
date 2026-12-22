@@ -360,6 +360,7 @@ class ZabbixClient:
             "hostname": "",
         }
         disks_map: Dict[str, Dict[str, Any]] = {}
+        disk_space_chart_items: Dict[str, Dict[str, Any]] = {}
         disk_io_map: Dict[str, Dict[str, Any]] = {}
         net_map: Dict[str, Dict[str, Any]] = {}
         all_numeric_metrics: List[Dict[str, Any]] = []
@@ -444,8 +445,11 @@ class ZabbixClient:
                     d = disks_map[mount]
                     if ",pused]" in key:
                         d["used_pct"] = round(max(0.0, min(100.0, val)), 1)
+                        disk_space_chart_items[mount] = {"item": item, "mode": "used_pct"}
                     elif ",pfree]" in key and d["used_pct"] is None:
                         d["used_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
+                        if mount not in disk_space_chart_items:
+                            disk_space_chart_items[mount] = {"item": item, "mode": "pfree"}
                     elif ",free]" in key:
                         d["free_bytes"] = max(0.0, val)
                     elif ",used]" in key:
@@ -544,7 +548,15 @@ class ZabbixClient:
 
         # Fetch time-series history for charts
         time_from = int(time.time()) - hours * 3600
-        charts: Dict[str, Any] = {"cpu": [], "ram": [], "load": [], "disk_io": [], "disk_io_label": "", "disk_io_by_device": []}
+        charts: Dict[str, Any] = {
+            "cpu": [],
+            "ram": [],
+            "load": [],
+            "disk_io": [],
+            "disk_io_label": "",
+            "disk_io_by_device": [],
+            "disk_space_by_mount": [],
+        }
 
         if cpu_item:
             charts["cpu"] = await self._fetch_history_series(cpu_item, time_from)
@@ -576,6 +588,19 @@ class ZabbixClient:
         if charts["disk_io_by_device"]:
             charts["disk_io"] = charts["disk_io_by_device"][0]["points"]
             charts["disk_io_label"] = charts["disk_io_by_device"][0]["device"]
+
+        # Fetch separate space utilization (%) history for each mount point
+        for d_info in disks:
+            mount = d_info["mount"]
+            cfg = disk_space_chart_items.get(mount)
+            if not cfg:
+                continue
+            sp_pts = await self._fetch_history_series(cfg["item"], time_from)
+            if cfg["mode"] == "pfree":
+                pts = [{"t": p["t"], "v": round(max(0.0, min(100.0, 100.0 - p["v"])), 1)} for p in sp_pts]
+            else:
+                pts = [{"t": p["t"], "v": round(max(0.0, min(100.0, p["v"])), 1)} for p in sp_pts]
+            charts["disk_space_by_mount"].append({"mount": mount, "points": pts})
 
         # Active triggers for this host
         raw_triggers = await self.call(

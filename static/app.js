@@ -1202,12 +1202,21 @@ function renderHostDetail(d) {
       chartCardHtml(`Диск ${entry.device} (%)`, entry.points, "%", diskColors[idx % diskColors.length], true)
     )
     .join("");
+  const diskSpaceColors = ["#f43f5e", "#f59e0b", "#06b6d4", "#10b981", "#8b5cf6", "#3b82f6"];
+  const diskSpaceMounts = Array.isArray(d.charts?.disk_space_by_mount) ? d.charts.disk_space_by_mount : [];
+  const diskSpaceChartsHtml = diskSpaceMounts
+    .filter((entry) => entry.points && entry.points.length)
+    .map((entry, idx) =>
+      chartCardHtml(`Заполненность ${entry.mount} (%)`, entry.points, "%", diskSpaceColors[idx % diskSpaceColors.length], true)
+    )
+    .join("");
   const chartsHtml = `
     <div class="hd-charts-grid">
       ${chartCardHtml("CPU (%)", d.charts?.cpu, "%", "#3b82f6", true)}
       ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#10b981", true)}
       ${d.charts?.load?.length ? chartCardHtml("Load Avg (1m)", d.charts.load, "", "#f59e0b", false) : ""}
       ${diskIoChartsHtml}
+      ${diskSpaceChartsHtml}
     </div>`;
 
   const diskWarn = ov.disk_warn ?? s.disk_warn ?? 85;
