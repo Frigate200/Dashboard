@@ -520,9 +520,11 @@ class AlertEngine:
         # Handle active/new alerts
         for key, alert in detected.items():
             prev = existing_states.get(key)
-            first_seen_dt = _parse_iso(prev["first_seen_at"]) if prev else now
+            first_seen_raw = prev.get("first_seen_at") if prev else None
+            first_seen_dt = _parse_iso(first_seen_raw) if first_seen_raw else now
             duration_sec = max(0, int((now - first_seen_dt).total_seconds()))
-            last_notified_dt = _parse_iso(prev.get("last_notified_at")) if prev else None
+            last_notified_raw = prev.get("last_notified_at") if prev else None
+            last_notified_dt = _parse_iso(last_notified_raw) if last_notified_raw else None
             firing_notified = bool(prev.get("firing_notified")) if prev else False
 
             new_state = {
@@ -639,6 +641,8 @@ class AlertEngine:
                     if ok:
                         new_state["last_notified_at"] = now_iso
                         new_state["firing_notified"] = True
+                    # Avoid bursting Telegram API when multiple alerts fire at once
+                    await asyncio.sleep(0.4)
 
             db.upsert_alert_state(new_state)
 
