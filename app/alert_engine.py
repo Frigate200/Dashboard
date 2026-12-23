@@ -400,10 +400,11 @@ class AlertEngine:
                 hinfo = hosts_map.get(hid, {})
                 detected[key] = {
                     "dedup_key": key,
+                    "source": "zabbix",
                     "hostid": hid,
                     "host_name": t.get("host_name") or hinfo.get("name", hid),
                     "host_ip": t.get("host_ip") or hinfo.get("ip", ""),
-                    "metric_or_trigger": f"Триггер: {t.get('description', tid)}",
+                    "metric_or_trigger": f"{t.get('description', tid)}",
                     "severity": sev,
                     "value": SEVERITY_LABELS_RU.get(prio, str(prio)),
                     "threshold": f">= {SEVERITY_LABELS_RU.get(min_sev, str(min_sev))}",
@@ -657,6 +658,7 @@ class AlertEngine:
             if was_notified and send_recovery and tg_enabled:
                 hinfo = hosts_map.get(prev["hostid"], {})
                 rec_alert = {
+                    "dedup_key": key,
                     "hostid": prev["hostid"],
                     "host_name": prev.get("host_name") or hinfo.get("name", prev["hostid"]),
                     "host_ip": hinfo.get("ip", ""),
@@ -765,6 +767,14 @@ def _fmt_duration(seconds: int) -> str:
     return f"{hours} ч {minutes} мин"
 
 
+def _source_tag(dedup_key: str, explicit_source: Optional[str] = None) -> str:
+    if explicit_source == "zabbix" or ":trigger_" in dedup_key:
+        return "[Zabbix]"
+    if explicit_source == "custom" or ":custom_" in dedup_key:
+        return "[Своё правило]"
+    return "[Порог]"
+
+
 def _format_alert_html(
     *,
     event_type: str,
@@ -774,11 +784,14 @@ def _format_alert_html(
 ) -> str:
     e = html.escape
     if event_type == "RECOVERY":
-        header = "✅ <b>RECOVERY</b>"
+        base_header = "✅ <b>RECOVERY</b>"
     elif alert["severity"] == "critical":
-        header = "🔴 <b>CRITICAL ALERT</b>"
+        base_header = "🔴 <b>CRITICAL ALERT</b>"
     else:
-        header = "🟠 <b>WARNING ALERT</b>"
+        base_header = "🟠 <b>WARNING ALERT</b>"
+
+    tag = _source_tag(str(alert.get("dedup_key") or ""), alert.get("source"))
+    header = f"{base_header} · <code>{e(tag)}</code>"
 
     host_line = f"<b>Хост:</b> {e(str(alert['host_name']))}"
     if alert.get("host_ip"):
