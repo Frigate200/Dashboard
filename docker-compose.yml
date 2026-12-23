@@ -9,6 +9,7 @@ services:
     environment:
       - DATA_DIR=/app/data
       - DB_PATH=/app/data/dashboard.db
+      - TZ=${TZ:-Europe/Moscow}
     volumes:
       - ./data:/app/data
     ports:

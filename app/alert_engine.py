@@ -579,22 +579,25 @@ class AlertEngine:
                     )
                     new_state["last_notified_at"] = now_iso
                 elif suppressed_by_quiet:
-                    db.add_alert_history(
-                        dedup_key=key,
-                        event_type="ALERT",
-                        hostid=alert["hostid"],
-                        host_name=alert["host_name"],
-                        host_ip=alert["host_ip"],
-                        metric_or_trigger=alert["metric_or_trigger"],
-                        severity=alert["severity"],
-                        value=alert["value"],
-                        threshold=alert["threshold"],
-                        message=msg_text,
-                        delivery_status="suppressed_quiet",
-                        error_message="Окно тишины",
-                        attempts=0,
-                    )
-                    new_state["last_notified_at"] = now_iso
+                    # Do NOT mark last_notified_at — once quiet hours end,
+                    # any alert that is still active will be sent immediately.
+                    if not prev or prev.get("status") != "quiet":
+                        db.add_alert_history(
+                            dedup_key=key,
+                            event_type="ALERT",
+                            hostid=alert["hostid"],
+                            host_name=alert["host_name"],
+                            host_ip=alert["host_ip"],
+                            metric_or_trigger=alert["metric_or_trigger"],
+                            severity=alert["severity"],
+                            value=alert["value"],
+                            threshold=alert["threshold"],
+                            message=msg_text,
+                            delivery_status="suppressed_quiet",
+                            error_message="Окно тишины — будет отправлено после окончания",
+                            attempts=0,
+                        )
+                    new_state["status"] = "quiet"
                 elif not tg_enabled:
                     db.add_alert_history(
                         dedup_key=key,

@@ -297,6 +297,7 @@ class ZabbixClient:
                 "lastchange": int(t.get("lastchange", 0)),
             })
 
+        triggers_out.sort(key=lambda x: (-int(x.get("lastchange") or 0), -int(x.get("priority") or 0)))
         hosts_out.sort(key=lambda x: (0 if x["availability_status"] == "down" else 1, x["name"].lower()))
         return {
             "hosts": hosts_out,
