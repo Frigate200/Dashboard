@@ -1263,6 +1263,37 @@ code {
   font-weight: 600;
 }
 
+.disk-row-clickable {
+  cursor: pointer;
+}
+.disk-row-clickable:hover td {
+  background: rgba(59, 130, 246, 0.07);
+}
+.disk-chevron {
+  display: inline-block;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+.disk-row-clickable:hover .disk-chevron {
+  color: var(--text);
+}
+.disk-row-clickable.expanded .disk-chevron {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+.disk-chart-row td {
+  padding: 10px 12px 14px !important;
+  background: var(--bg-card-solid);
+}
+.disk-chart-row .chart-card {
+  margin: 0;
+}
+.disk-chart-row .chart-svg {
+  max-height: 170px;
+}
+
 .hd-two-col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -1294,13 +1294,6 @@ function renderHostDetail(d) {
     )
     .join("");
   const diskSpaceColors = ["#f43f5e", "#f59e0b", "#06b6d4", "#10b981", "#8b5cf6", "#3b82f6"];
-  const diskSpaceMounts = Array.isArray(d.charts?.disk_space_by_mount) ? d.charts.disk_space_by_mount : [];
-  const diskSpaceChartsHtml = diskSpaceMounts
-    .filter((entry) => entry.points && entry.points.length)
-    .map((entry, idx) =>
-      chartCardHtml(`Заполненность ${entry.mount} (%)`, entry.points, "%", diskSpaceColors[idx % diskSpaceColors.length], true)
-    )
-    .join("");
   const netIfaces = Array.isArray(d.charts?.network_by_iface) ? d.charts.network_by_iface : [];
   const netChartsHtml = netIfaces.map((ifc) => networkChartCardHtml(ifc)).join("");
   const chartsHtml = `
@@ -1309,9 +1302,13 @@ function renderHostDetail(d) {
       ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#10b981", true)}
       ${d.charts?.load?.length ? chartCardHtml("Load Avg (1m)", d.charts.load, "", "#f59e0b", false) : ""}
       ${diskIoChartsHtml}
-      ${diskSpaceChartsHtml}
       ${netChartsHtml}
     </div>`;
+
+  const diskSpaceByMount = {};
+  for (const entry of (Array.isArray(d.charts?.disk_space_by_mount) ? d.charts.disk_space_by_mount : [])) {
+    diskSpaceByMount[entry.mount] = entry.points || [];
+  }
 
   const diskWarn = ov.disk_warn ?? s.disk_warn ?? 85;
   const diskCrit = ov.disk_crit ?? s.disk_crit ?? 95;
@@ -1320,14 +1317,31 @@ function renderHostDetail(d) {
     ? `<div class="table-wrap"><table class="data-table">
         <thead><tr><th>Точка монтирования</th><th>Занято</th><th>Использовано</th><th>Свободно</th><th>Всего</th><th>Прогноз</th></tr></thead>
         <tbody>
-          ${disks.map((dk) => `<tr>
-            <td><code>${esc(dk.mount)}</code></td>
-            <td>${meterHtml(dk.used_pct, diskWarn, diskCrit)}</td>
-            <td>${fmtBytes(dk.used_bytes)}</td>
-            <td><strong>${fmtBytes(dk.free_bytes)}</strong></td>
-            <td>${fmtBytes(dk.total_bytes)}</td>
-            <td>${fmtForecast(dk.forecast)}</td>
-          </tr>`).join("")}
+          ${disks.map((dk, idx) => {
+            const pts = diskSpaceByMount[dk.mount] || [];
+            const hasPts = pts.length > 0;
+            const color = diskSpaceColors[idx % diskSpaceColors.length];
+            const rowId = `disk-chart-row-${idx}`;
+            const mainRow = `<tr class="${hasPts ? "disk-row-clickable" : ""}" ${hasPts ? `onclick="toggleDiskChart('${rowId}', this)" title="Нажмите, чтобы показать/скрыть график заполненности"` : ""}>
+              <td>
+                <span class="host-name-cell">
+                  <code>${esc(dk.mount)}</code>
+                  ${hasPts ? `<span class="disk-chevron" aria-hidden="true">›</span>` : ""}
+                </span>
+              </td>
+              <td>${meterHtml(dk.used_pct, diskWarn, diskCrit)}</td>
+              <td>${fmtBytes(dk.used_bytes)}</td>
+              <td><strong>${fmtBytes(dk.free_bytes)}</strong></td>
+              <td>${fmtBytes(dk.total_bytes)}</td>
+              <td>${fmtForecast(dk.forecast)}</td>
+            </tr>`;
+            const chartRow = hasPts
+              ? `<tr id="${rowId}" class="disk-chart-row hidden">
+                  <td colspan="6">${chartCardHtml(`Заполненность ${dk.mount} (%)`, pts, "%", color, true)}</td>
+                </tr>`
+              : "";
+            return mainRow + chartRow;
+          }).join("")}
         </tbody>
       </table></div>`
     : `<div class="muted">Диски не найдены</div>`;
@@ -1485,6 +1499,13 @@ function renderHostDetail(d) {
     ${metricsHtml}
   `;
 }
+
+window.toggleDiskChart = function (rowId, trEl) {
+  const row = document.getElementById(rowId);
+  if (!row) return;
+  const isHidden = row.classList.toggle("hidden");
+  if (trEl) trEl.classList.toggle("expanded", !isHidden);
+};
 
 // ---------- Init ----------
 
