@@ -62,7 +62,10 @@ async def optional_basic_auth(request: Request, call_next):
                 content={"detail": "Требуется авторизация"},
                 headers={"WWW-Authenticate": 'Basic realm="Zabbix Dashboard"'},
             )
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 # ---------- Pydantic Models ----------
