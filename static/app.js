@@ -1979,56 +1979,30 @@ function renderHostDetail(d) {
   if (d.yucca && d.yucca.counts && d.yucca.counts.total > 0) {
     const yc = d.yucca.counts;
     const yg = d.yucca.globals || {};
-    const ysync = d.yucca.sync || {};
     const cams = d.yucca.cameras || [];
-    const problemCams = cams.filter((c) => c.status === "OFFLINE" || c.status === "STALE");
+    const offlineCams = cams.filter((c) => c.status === "OFFLINE");
+    const onlineCount = yc.online;
+    const totalCount = yc.total;
+    const allOk = offlineCams.length === 0;
 
-    const statusClass = yc.offline > 0 ? "down" : yc.stale > 0 ? "warn" : "ok";
     const licText = yg.license_expires_iso
       ? `Лицензия до ${new Date(yg.license_expires_iso).toLocaleDateString("ru-RU")} (${Math.max(0, Math.round(yg.license_days_left ?? 0))} дн.)`
       : "";
-    const syncWarn = ysync.ok === false
-      ? `<div class="alert-banner error" style="margin-bottom:8px">Ошибка синхронизации Yucca: ${esc(ysync.error || "нет связи с Zabbix")}</div>`
+    const offlineHtml = offlineCams.length === 1
+      ? `<div class="text-crit" style="margin-top:6px;font-size:13px">Не в сети: <strong>${esc(offlineCams[0].cam_name || `cam-${offlineCams[0].cam_id}`)}</strong></div>`
+      : offlineCams.length > 1
+      ? `<div class="text-crit" style="margin-top:6px;font-size:13px">Не в сети: <strong>${offlineCams.map((c) => esc(c.cam_name || `cam-${c.cam_id}`)).join(", ")}</strong></div>`
       : "";
-    const problemsHtml = problemCams.length
-      ? `<div class="yucca-offline-list">
-          ${problemCams.map((c) => `<span class="yucca-pill ${c.status === "OFFLINE" ? "down" : "warn"}">${esc(c.cam_name || `cam-${c.cam_id}`)} (ID ${esc(c.cam_id)}) — ${esc(c.status)}</span>`).join("")}
-        </div>`
-      : `<div class="muted" style="font-size:12.5px;margin-bottom:8px">Все камеры работают штатно.</div>`;
 
     yuccaSectionHtml = `<div class="hd-section">
-      <div class="yucca-inline-head">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <h4 style="margin:0">Камеры Yucca</h4>
-          <span class="yucca-pill ${statusClass}">${yc.online} / ${yc.total} онлайн</span>
-          ${yc.offline > 0 ? `<span class="yucca-pill down">Офлайн: ${yc.offline}</span>` : ""}
-          ${yc.stale > 0 ? `<span class="yucca-pill warn">STALE: ${yc.stale}</span>` : ""}
+      <div class="yucca-inline-head" style="margin-bottom:0">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h4 style="margin:0">Камеры</h4>
+          <span class="yucca-pill ${allOk ? "ok" : "down"}">${onlineCount} из ${totalCount} в сети</span>
         </div>
         <span class="muted" style="font-size:12px">${esc(licText)}</span>
       </div>
-      ${syncWarn}
-      ${problemsHtml}
-      <details class="yucca-details"${problemCams.length > 0 ? " open" : ""}>
-        <summary>Показать все камеры (${cams.length})</summary>
-        <div class="table-wrap" style="margin-top:8px">
-          <table class="data-table">
-            <thead><tr><th>Имя</th><th>ID</th><th>slug</th><th>Статус</th><th>Архив (ч)</th></tr></thead>
-            <tbody>
-              ${cams.map((c) => {
-                const sc = c.status === "ONLINE" ? "ok" : c.status === "OFFLINE" ? "down" : "warn";
-                const ar = c.archive_hours !== null && c.archive_hours !== undefined ? `${Number(c.archive_hours).toFixed(1)}` : "—";
-                return `<tr>
-                  <td><strong>${esc(c.cam_name || `cam-${c.cam_id}`)}</strong></td>
-                  <td><code>${esc(c.cam_id)}</code></td>
-                  <td>${c.cam_slug ? `<code>${esc(c.cam_slug)}</code>` : `<span class="muted">—</span>`}</td>
-                  <td><span class="badge ${sc}">${esc(c.status)}</span></td>
-                  <td>${ar}</td>
-                </tr>`;
-              }).join("")}
-            </tbody>
-          </table>
-        </div>
-      </details>
+      ${offlineHtml}
     </div>`;
   }
 

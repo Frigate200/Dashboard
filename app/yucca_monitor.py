@@ -290,16 +290,14 @@ class YuccaMonitor:
                 prev = prev_cams.get(cid) or {}
                 prev_streak = int(prev.get("down_streak") or 0)
                 last_clock = int(cam.get("last_clock") or 0)
-                is_stale = (last_clock == 0) or ((now_ts - last_clock) > stale_seconds)
-
-                if is_stale:
-                    cam["status"] = "STALE"
-                    cam["down_streak"] = 0
-                elif cam.get("running") == 0:
+                if cam.get("running") == 0:
                     cam["status"] = "OFFLINE"
                     cam["down_streak"] = prev_streak + 1
-                else:
+                elif cam.get("running") == 1:
                     cam["status"] = "ONLINE"
+                    cam["down_streak"] = 0
+                else:
+                    cam["status"] = "STALE"
                     cam["down_streak"] = 0
 
                 cams_out.append(cam)
