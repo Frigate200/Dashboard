@@ -214,7 +214,10 @@ class ZabbixClient:
             if key == "agent.ping" or key == "icmpping":
                 m["agent_ping"] = int(val)
             elif key == "system.uptime" or key.startswith("system.uptime["):
-                m["uptime_sec"] = int(val)
+                if "hrSystemUptime" in key or m.get("_uptime_key", "") != "hrSystemUptime":
+                    m["uptime_sec"] = int(val)
+                    if "hrSystemUptime" in key:
+                        m["_uptime_key"] = "hrSystemUptime"
             elif key.startswith("system.cpu.util") and ("idle" in key):
                 idle_cpu = max(0.0, min(100.0, 100.0 - val))
                 if m["cpu"] is None:
@@ -225,7 +228,7 @@ class ZabbixClient:
                     m["cpu"] = round(max(0.0, min(100.0, val)), 1)
                 elif m["cpu"] is None:
                     m["cpu"] = round(max(0.0, min(100.0, val)), 1)
-            elif key == "vm.memory.util":
+            elif key == "vm.memory.util" or key.startswith("vm.memory.util["):
                 m["ram"] = round(max(0.0, min(100.0, val)), 1)
             elif key == "vm.memory.size[pavailable]" and m["ram"] is None:
                 m["ram"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
@@ -434,7 +437,10 @@ class ZabbixClient:
             elif key in ("system.hostname", "agent.hostname", "system.name") and raw_val and not summary["hostname"]:
                 summary["hostname"] = str(raw_val)
             elif (key == "system.uptime" or key.startswith("system.uptime[")) and val is not None:
-                summary["uptime_sec"] = int(val)
+                if "hrSystemUptime" in key or not summary.get("_uptime_hr"):
+                    summary["uptime_sec"] = int(val)
+                    if "hrSystemUptime" in key:
+                        summary["_uptime_hr"] = True
             elif key.startswith("system.cpu.util"):
                 if val is not None:
                     if "idle" in key:
@@ -446,37 +452,37 @@ class ZabbixClient:
                         if key in ("system.cpu.util", "system.cpu.util[]", "system.cpu.util[,avg1]") or cpu_item is None:
                             cpu_item = item
                             summary["cpu_pct"] = round(max(0.0, min(100.0, val)), 1)
-            elif key == "vm.memory.util" and val is not None:
+            elif (key == "vm.memory.util" or key.startswith("vm.memory.util[")) and val is not None:
                 ram_util_item = item
                 summary["ram_pct"] = round(max(0.0, min(100.0, val)), 1)
             elif key == "vm.memory.size[pavailable]" and val is not None:
                 ram_pavail_item = item
                 if summary["ram_pct"] is None:
                     summary["ram_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
-            elif key == "vm.memory.size[total]" and val is not None:
+            elif (key == "vm.memory.size[total]" or key.startswith("vm.memory.total[")) and val is not None:
                 summary["ram_total_bytes"] = max(0.0, val)
-            elif key == "vm.memory.size[available]" and val is not None:
+            elif (key == "vm.memory.size[available]" or key.startswith("vm.memory.available[")) and val is not None:
                 summary["ram_available_bytes"] = max(0.0, val)
             elif key == "vm.memory.size[used]" and val is not None:
                 summary["ram_used_bytes"] = max(0.0, val)
-            elif key == "system.swap.size[,total]" and val is not None:
+            elif (key == "system.swap.size[,total]" or key.startswith("system.swap.total[")) and val is not None:
                 summary["swap_total_bytes"] = max(0.0, val)
-            elif key == "system.swap.size[,free]" and val is not None:
+            elif (key == "system.swap.size[,free]" or key.startswith("system.swap.free[")) and val is not None:
                 summary["swap_free_bytes"] = max(0.0, val)
-            elif key == "system.swap.size[,pfree]" and val is not None:
+            elif (key == "system.swap.size[,pfree]" or key.startswith("system.swap.pfree[")) and val is not None:
                 summary["swap_pct"] = round(max(0.0, min(100.0, 100.0 - val)), 1)
             elif "\\paging file(_total)\\% usage" in key.lower() and val is not None:
                 summary["swap_pct"] = round(max(0.0, min(100.0, val)), 1)
             elif "processor queue length" in key.lower() and val is not None:
                 summary["cpu_queue"] = round(val, 2)
-            elif key.startswith("system.cpu.load["):
+            elif key.startswith("system.cpu.load[") or key.startswith("system.cpu.load.avg"):
                 if val is not None:
-                    if ",avg1]" in key:
+                    if ",avg1]" in key or key.startswith("system.cpu.load.avg1["):
                         load_1_item = item
                         summary["load_1"] = round(val, 2)
-                    elif ",avg5]" in key:
+                    elif ",avg5]" in key or key.startswith("system.cpu.load.avg5["):
                         summary["load_5"] = round(val, 2)
-                    elif ",avg15]" in key:
+                    elif ",avg15]" in key or key.startswith("system.cpu.load.avg15["):
                         summary["load_15"] = round(val, 2)
             elif "vfs.fs.size[" in key or "vfs.fs.dependent.size[" in key:
                 if val is not None:
