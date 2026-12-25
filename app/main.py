@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from app import config, db
 from app.alert_engine import AlertEngine
 from app.telegram_client import TelegramClient, TelegramError
+from app.yucca_monitor import YuccaMonitor, import_directory_payload
 from app.zabbix_client import ZabbixClient, ZabbixError
 
 logging.basicConfig(
@@ -25,15 +26,18 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 engine = AlertEngine()
+yucca = YuccaMonitor()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db()
     engine.start()
+    yucca.start()
     try:
         yield
     finally:
+        await yucca.stop()
         await engine.stop()
 
 
@@ -371,6 +375,56 @@ async def create_mute(payload: MutePayload):
 async def remove_mute(mute_id: int):
     deleted = db.delete_mute(mute_id)
     return {"ok": deleted}
+
+
+# ---------- Yucca Video Monitoring ----------
+
+@app.get("/api/yucca/status")
+async def yucca_status():
+    return yucca.get_status()
+
+
+@app.post("/api/yucca/refresh")
+async def yucca_refresh():
+    return await yucca.poll_once()
+
+
+@app.get("/api/yucca/cameras/{cam_id}/history")
+async def yucca_camera_history(cam_id: str, hours: int = Query(default=24, ge=1, le=168)):
+    return await yucca.fetch_camera_history(cam_id=cam_id, hours=hours)
+
+
+@app.post("/api/yucca/incidents/{incident_id}/ack")
+async def yucca_ack_incident(incident_id: int):
+    inc = db.yucca_ack_incident(incident_id)
+    if not inc:
+        raise HTTPException(status_code=404, detail="Инцидент не найден")
+    return {"ok": True, "incident": inc}
+
+
+@app.post("/api/yucca/directory/import")
+async def yucca_import_directory(payload: Any = Body(...)):
+    count = import_directory_payload(payload)
+    return {"ok": True, "imported": count}
+
+
+@app.put("/api/yucca/directory/{cam_id}")
+async def yucca_update_camera_name(cam_id: str, payload: Dict[str, Any] = Body(...)):
+    name = str(payload.get("name") or payload.get("cam_name") or "").strip()
+    slug = str(payload.get("slug") or payload.get("cam_slug") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Укажите имя камеры")
+    db.yucca_upsert_directory_entry(cam_id, name, slug)
+    return {"ok": True, "cam_id": cam_id, "name": name, "slug": slug}
+
+
+@app.post("/api/yucca/simulate")
+async def yucca_simulate(payload: Dict[str, Any] = Body(...)):
+    cam_id = str(payload.get("cam_id") or "1").strip()
+    mode = str(payload.get("mode") or "down").strip().lower()
+    if mode not in ("down", "recover"):
+        raise HTTPException(status_code=400, detail="mode должен быть 'down' или 'recover'")
+    return await yucca.simulate_camera_event(cam_id=cam_id, mode=mode)
 
 
 # ---------- Static Frontend ----------

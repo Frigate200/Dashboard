@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zabbix Monitor — Панель мониторинга</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225c" />
 </head>
 <body>
 <div class="app-shell">
@@ -30,6 +30,14 @@
             <rect x="3" y="14" width="7" height="7" rx="1.5"/>
           </svg>
           <span>Дашборд</span>
+        </button>
+        <button class="nav-tab" data-tab="yucca" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M23 7l-7 5 7 5V7z"/>
+            <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+          </svg>
+          <span>Камеры Yucca</span>
+          <span class="nav-badge hidden" id="yuccaNavBadge">0</span>
         </button>
         <button class="nav-tab" data-tab="settings" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -203,6 +211,133 @@
             </thead>
             <tbody id="triggersTableBody">
               <tr><td colspan="4" class="empty-cell">Активных триггеров нет</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== YUCCA CAMERAS TAB ==================== -->
+    <section id="tab-yucca" class="tab-panel">
+      <div id="yuccaSyncBanner" class="alert-banner error hidden"></div>
+
+      <div class="kpi-grid yucca-kpi-grid">
+        <div class="kpi-card kpi-green">
+          <div class="kpi-top">
+            <span class="kpi-label">Камер в сети</span>
+            <span class="kpi-icon kpi-icon-green" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            </span>
+          </div>
+          <div class="kpi-value"><span class="text-ok" id="yuccaOnlineCount">0</span><span class="muted slash"> / </span><span id="yuccaTotalCount">0</span></div>
+          <div class="kpi-meta" id="yuccaSyncMeta">Синхронизация…</div>
+        </div>
+
+        <button type="button" class="kpi-card kpi-red kpi-card-btn" id="yuccaProblemCard">
+          <div class="kpi-top">
+            <span class="kpi-label">Офлайн / проблемные</span>
+            <span class="kpi-icon kpi-icon-red" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            </span>
+          </div>
+          <div class="kpi-value text-crit" id="yuccaProblemCount">0</div>
+          <div class="kpi-meta" id="yuccaProblemSub">Нажмите для фильтра</div>
+        </button>
+
+        <div class="kpi-card kpi-blue">
+          <div class="kpi-top">
+            <span class="kpi-label">Лицензия Yucca</span>
+            <span class="kpi-icon kpi-icon-blue" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </span>
+          </div>
+          <div class="kpi-value" id="yuccaLicenseStatus">—</div>
+          <div class="kpi-meta" id="yuccaLicenseMeta">—</div>
+        </div>
+
+        <div class="kpi-card kpi-amber">
+          <div class="kpi-top">
+            <span class="kpi-label">failover / smtp.failed</span>
+            <span class="kpi-icon kpi-icon-amber" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            </span>
+          </div>
+          <div class="kpi-value"><span id="yuccaFailoverVal">0</span><span class="muted slash"> / </span><span id="yuccaSmtpVal">0</span></div>
+          <div class="kpi-meta" id="yuccaCountersMeta">Δ failover: 0 · Δ smtp: 0</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h2>Камеры — <span id="yuccaHostLabel">Dubr-Serv-Video</span></h2>
+            <span class="card-hint">Сначала отображаются OFFLINE и STALE</span>
+          </div>
+          <div class="host-toolbar">
+            <div class="filter-pills" id="yuccaFilterPills" role="group" aria-label="Фильтр камер">
+              <button type="button" class="filter-pill active" data-yfilter="all" aria-pressed="true">Все</button>
+              <button type="button" class="filter-pill" data-yfilter="ONLINE" aria-pressed="false">Онлайн</button>
+              <button type="button" class="filter-pill" data-yfilter="OFFLINE" aria-pressed="false">Офлайн</button>
+              <button type="button" class="filter-pill" data-yfilter="STALE" aria-pressed="false">STALE</button>
+            </div>
+            <div class="search-wrap">
+              <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="yuccaSearch" class="input input-sm" placeholder="Имя, ID или slug…" />
+            </div>
+            <label class="btn btn-secondary btn-sm file-btn" title="Импорт JSON со справочником камер (LLD или id→name)">
+              Импорт имён (JSON)
+              <input type="file" id="yuccaImportFile" accept="application/json,.json" hidden />
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm" id="yuccaRefreshBtn">Опросить сейчас</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Имя камеры</th>
+                <th>ID</th>
+                <th>slug</th>
+                <th>Статус</th>
+                <th>Архив (ч)</th>
+                <th>Последняя проверка</th>
+                <th class="col-actions">Действия</th>
+              </tr>
+            </thead>
+            <tbody id="yuccaCamerasBody">
+              <tr><td colspan="7" class="empty-cell">Загрузка камер…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h2>Лента инцидентов Yucca</h2>
+          </div>
+          <div class="filter-pills" id="yuccaIncFilter" role="group" aria-label="Фильтр инцидентов">
+            <button type="button" class="filter-pill active" data-ifilter="all" aria-pressed="true">Все</button>
+            <button type="button" class="filter-pill" data-ifilter="OPEN" aria-pressed="false">OPEN</button>
+            <button type="button" class="filter-pill" data-ifilter="ACK" aria-pressed="false">ACK</button>
+            <button type="button" class="filter-pill" data-ifilter="RESOLVED" aria-pressed="false">RESOLVED</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Статус</th>
+                <th>Тип</th>
+                <th>Камера (ID)</th>
+                <th>Причина</th>
+                <th>Начало</th>
+                <th>Длительность</th>
+                <th class="col-actions">Действие</th>
+              </tr>
+            </thead>
+            <tbody id="yuccaIncidentsBody">
+              <tr><td colspan="7" class="empty-cell">Инцидентов пока нет</td></tr>
             </tbody>
           </table>
         </div>
@@ -773,6 +908,44 @@
       </form>
   </dialog>
 
+  <!-- ==================== YUCCA CAMERA HISTORY MODAL ==================== -->
+  <dialog id="yuccaHistoryModal" class="modal-dialog modal-xl" closedby="any" aria-labelledby="yhTitle">
+    <div class="modal-header">
+      <div class="hd-title-block">
+        <h2 id="yhTitle">История камеры</h2>
+        <div class="hd-subtitle" id="yhSubtitle"></div>
+      </div>
+      <button type="button" class="btn-icon" data-close="yuccaHistoryModal" aria-label="Закрыть">&times;</button>
+    </div>
+    <div id="yhBody" class="hd-body">
+      <div class="empty-cell">Загрузка истории…</div>
+    </div>
+  </dialog>
+
+  <!-- ==================== YUCCA RENAME CAMERA MODAL ==================== -->
+  <dialog id="yuccaRenameModal" class="modal-dialog modal-sm" closedby="any" aria-labelledby="yrTitle">
+    <div class="modal-header">
+      <h2 id="yrTitle">Имя камеры</h2>
+      <button type="button" class="btn-icon" data-close="yuccaRenameModal" aria-label="Закрыть">&times;</button>
+    </div>
+    <form id="yuccaRenameForm" class="form-grid single-col">
+      <input type="hidden" id="yr_cam_id" />
+      <label class="field">
+        <span>Человекочитаемое имя</span>
+        <input type="text" class="input" id="yr_name" placeholder="Например: Ресепшен 2" required />
+      </label>
+      <label class="field">
+        <span>Slug (опционально)</span>
+        <input type="text" class="input" id="yr_slug" placeholder="Например: resepshen-2" />
+      </label>
+      <div class="form-actions modal-actions">
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-secondary" data-close="yuccaRenameModal">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- ==================== COMMAND PALETTE (Ctrl+K) ==================== -->
   <dialog id="commandPalette" class="modal-dialog cmd-palette" closedby="any" aria-label="Командная палитра">
     <div class="cmd-input-wrap">
@@ -783,6 +956,6 @@
     <div id="cmdResults" class="cmd-results" role="listbox"></div>
   </dialog>
 
-  <script src="/static/app.js?v=20261225b"></script>
+  <script src="/static/app.js?v=20261225c"></script>
 </body>
 </html>

@@ -114,6 +114,56 @@ def init_db() -> None:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS yucca_cameras (
+                    cam_id TEXT PRIMARY KEY,
+                    host TEXT NOT NULL DEFAULT 'Dubr-Serv-Video',
+                    cam_name TEXT NOT NULL DEFAULT '',
+                    cam_slug TEXT NOT NULL DEFAULT '',
+                    name_source TEXT NOT NULL DEFAULT 'fallback',
+                    running INTEGER,
+                    archive_hours REAL,
+                    last_clock INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'STALE',
+                    down_streak INTEGER NOT NULL DEFAULT 0,
+                    running_itemid TEXT DEFAULT '',
+                    archive_itemid TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS yucca_directory (
+                    cam_id TEXT PRIMARY KEY,
+                    cam_name TEXT NOT NULL DEFAULT '',
+                    cam_slug TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS yucca_incidents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    host TEXT NOT NULL,
+                    cam_id TEXT NOT NULL,
+                    cam_name TEXT NOT NULL DEFAULT '',
+                    cam_slug TEXT NOT NULL DEFAULT '',
+                    event_type TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    reason TEXT NOT NULL DEFAULT '',
+                    archive_hours REAL,
+                    started_at TEXT NOT NULL,
+                    resolved_at TEXT,
+                    acked_at TEXT,
+                    last_notified_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS yucca_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_yucca_incidents_status
+                    ON yucca_incidents (status, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_yucca_incidents_key
+                    ON yucca_incidents (host, cam_id, event_type, status);
+
                 CREATE INDEX IF NOT EXISTS idx_alert_history_created_at
                     ON alert_history (created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_alert_mutes_scope_host
@@ -194,9 +244,9 @@ def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
                     val = str(val).strip().lower()
                     if val not in ("critical_only", "pause_all"):
                         val = "critical_only"
-                elif key in ("cache_ttl_seconds", "poll_interval_seconds", "trigger_min_severity", "for_minutes", "cooldown_minutes"):
+                elif key in ("cache_ttl_seconds", "poll_interval_seconds", "trigger_min_severity", "for_minutes", "cooldown_minutes", "yucca_poll_seconds", "yucca_down_polls", "yucca_stale_seconds", "yucca_burst_threshold", "yucca_reminder_minutes"):
                     val = int(val)
-                elif key in ("cpu_warn", "cpu_crit", "ram_warn", "ram_crit", "disk_warn", "disk_crit"):
+                elif key in ("cpu_warn", "cpu_crit", "ram_warn", "ram_crit", "disk_warn", "disk_crit", "yucca_archive_low_hours"):
                     val = float(val)
                 elif key in (
                     "verify_ssl",
@@ -205,6 +255,7 @@ def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "host_down_enabled",
                     "trigger_alerts_enabled",
                     "quiet_hours_enabled",
+                    "yucca_enabled",
                 ):
                     val = bool(val)
                 else:
@@ -744,3 +795,252 @@ def delete_custom_rule(rule_id: int) -> bool:
             return cur.rowcount > 0
         finally:
             conn.close()
+
+
+# ---------- Yucca Cameras, Directory, Incidents & Meta ----------
+
+def yucca_get_meta(key: str, default: Any = None) -> Any:
+    with _lock:
+        conn = get_connection()
+        try:
+            row = conn.execute("SELECT value FROM yucca_meta WHERE key = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return default
+    try:
+        return json.loads(row["value"])
+    except json.JSONDecodeError:
+        return row["value"]
+
+
+def yucca_set_meta(key: str, value: Any) -> None:
+    now = utc_now_iso()
+    with _lock:
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                INSERT INTO yucca_meta (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                (key, json.dumps(value, ensure_ascii=False), now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def yucca_get_directory() -> Dict[str, Dict[str, str]]:
+    with _lock:
+        conn = get_connection()
+        try:
+            rows = conn.execute("SELECT cam_id, cam_name, cam_slug FROM yucca_directory").fetchall()
+        finally:
+            conn.close()
+    return {
+        str(r["cam_id"]): {"name": r["cam_name"] or "", "slug": r["cam_slug"] or ""}
+        for r in rows
+    }
+
+
+def yucca_upsert_directory_entry(cam_id: str, cam_name: str, cam_slug: str = "") -> None:
+    now = utc_now_iso()
+    with _lock:
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                INSERT INTO yucca_directory (cam_id, cam_name, cam_slug, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(cam_id) DO UPDATE SET
+                    cam_name=excluded.cam_name,
+                    cam_slug=excluded.cam_slug,
+                    updated_at=excluded.updated_at
+                """,
+                (str(cam_id).strip(), str(cam_name).strip(), str(cam_slug).strip(), now),
+            )
+            # Also reflect immediately in cached camera snapshot
+            conn.execute(
+                """
+                UPDATE yucca_cameras SET cam_name = ?, cam_slug = ?, name_source = 'directory', updated_at = ?
+                WHERE cam_id = ?
+                """,
+                (str(cam_name).strip(), str(cam_slug).strip(), now, str(cam_id).strip()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def yucca_list_cameras() -> List[Dict[str, Any]]:
+    with _lock:
+        conn = get_connection()
+        try:
+            rows = conn.execute("SELECT * FROM yucca_cameras").fetchall()
+        finally:
+            conn.close()
+    return [dict(r) for r in rows]
+
+
+def yucca_get_camera(cam_id: str) -> Optional[Dict[str, Any]]:
+    with _lock:
+        conn = get_connection()
+        try:
+            row = conn.execute("SELECT * FROM yucca_cameras WHERE cam_id = ?", (str(cam_id),)).fetchone()
+        finally:
+            conn.close()
+    return dict(row) if row else None
+
+
+def yucca_save_cameras(cameras: List[Dict[str, Any]]) -> None:
+    now = utc_now_iso()
+    with _lock:
+        conn = get_connection()
+        try:
+            for c in cameras:
+                conn.execute(
+                    """
+                    INSERT INTO yucca_cameras (
+                        cam_id, host, cam_name, cam_slug, name_source,
+                        running, archive_hours, last_clock, status, down_streak,
+                        running_itemid, archive_itemid, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(cam_id) DO UPDATE SET
+                        host=excluded.host,
+                        cam_name=excluded.cam_name,
+                        cam_slug=excluded.cam_slug,
+                        name_source=excluded.name_source,
+                        running=excluded.running,
+                        archive_hours=excluded.archive_hours,
+                        last_clock=excluded.last_clock,
+                        status=excluded.status,
+                        down_streak=excluded.down_streak,
+                        running_itemid=excluded.running_itemid,
+                        archive_itemid=excluded.archive_itemid,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        str(c["cam_id"]),
+                        str(c.get("host") or "Dubr-Serv-Video"),
+                        str(c.get("cam_name") or ""),
+                        str(c.get("cam_slug") or ""),
+                        str(c.get("name_source") or "fallback"),
+                        None if c.get("running") is None else int(c["running"]),
+                        None if c.get("archive_hours") is None else float(c["archive_hours"]),
+                        int(c.get("last_clock") or 0),
+                        str(c.get("status") or "STALE"),
+                        int(c.get("down_streak") or 0),
+                        str(c.get("running_itemid") or ""),
+                        str(c.get("archive_itemid") or ""),
+                        now,
+                    ),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def yucca_get_active_incident(host: str, cam_id: str, event_type: str) -> Optional[Dict[str, Any]]:
+    with _lock:
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                """
+                SELECT * FROM yucca_incidents
+                WHERE host = ? AND cam_id = ? AND event_type = ? AND status IN ('OPEN', 'ACK')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (host, str(cam_id), event_type),
+            ).fetchone()
+        finally:
+            conn.close()
+    return dict(row) if row else None
+
+
+def yucca_create_incident(
+    *,
+    host: str,
+    cam_id: str,
+    cam_name: str,
+    cam_slug: str,
+    event_type: str,
+    reason: str,
+    archive_hours: Optional[float] = None,
+    last_notified_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    now = utc_now_iso()
+    with _lock:
+        conn = get_connection()
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO yucca_incidents (
+                    host, cam_id, cam_name, cam_slug, event_type,
+                    status, reason, archive_hours, started_at, last_notified_at
+                ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?)
+                """,
+                (host, str(cam_id), cam_name, cam_slug, event_type, reason, archive_hours, now, last_notified_at),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM yucca_incidents WHERE id = ?", (int(cur.lastrowid or 0),)).fetchone()
+        finally:
+            conn.close()
+    return dict(row) if row else {}
+
+
+def yucca_update_incident_notified(incident_id: int, ts: str) -> None:
+    with _lock:
+        conn = get_connection()
+        try:
+            conn.execute("UPDATE yucca_incidents SET last_notified_at = ? WHERE id = ?", (ts, int(incident_id)))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def yucca_ack_incident(incident_id: int) -> Optional[Dict[str, Any]]:
+    now = utc_now_iso()
+    with _lock:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "UPDATE yucca_incidents SET status = 'ACK', acked_at = ? WHERE id = ? AND status = 'OPEN'",
+                (now, int(incident_id)),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM yucca_incidents WHERE id = ?", (int(incident_id),)).fetchone()
+        finally:
+            conn.close()
+    return dict(row) if row else None
+
+
+def yucca_resolve_incident(incident_id: int) -> Optional[Dict[str, Any]]:
+    now = utc_now_iso()
+    with _lock:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "UPDATE yucca_incidents SET status = 'RESOLVED', resolved_at = ? WHERE id = ? AND status IN ('OPEN', 'ACK')",
+                (now, int(incident_id)),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM yucca_incidents WHERE id = ?", (int(incident_id),)).fetchone()
+        finally:
+            conn.close()
+    return dict(row) if row else None
+
+
+def yucca_list_incidents(limit: int = 100) -> List[Dict[str, Any]]:
+    limit = max(1, min(int(limit), 500))
+    with _lock:
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM yucca_incidents ORDER BY CASE WHEN status='OPEN' THEN 0 WHEN status='ACK' THEN 1 ELSE 2 END, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+    return [dict(r) for r in rows]

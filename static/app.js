@@ -11,6 +11,9 @@ const state = {
   chartRegistry: {},
   cmdItems: [],
   cmdIndex: 0,
+  yucca: null,
+  yuccaFilter: "all",
+  yuccaIncFilter: "all",
 };
 
 function withViewTransition(fn) {
@@ -157,6 +160,12 @@ function setupDelegatedActions() {
       openCustomRuleModal(Number(el.dataset.ruleId));
     } else if (action === "toggle-disk") {
       toggleDiskChart(el.dataset.rowId, el);
+    } else if (action === "yucca-history") {
+      openYuccaHistory(el.dataset.camId);
+    } else if (action === "yucca-rename") {
+      openYuccaRename(el.dataset.camId, el.dataset.name || "", el.dataset.slug || "");
+    } else if (action === "yucca-ack") {
+      ackYuccaIncident(Number(el.dataset.incId));
     }
   };
 
@@ -190,6 +199,9 @@ function setupNavigation() {
         if (titleEl) titleEl.textContent = btn.querySelector("span")?.textContent || "";
         document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
       });
+      if (tab === "yucca") {
+        loadYucca(false);
+      }
       if (tab === "settings") {
         loadSettings();
         loadOverrides();
@@ -1436,6 +1448,7 @@ function getCommandEntries(query) {
     { group: "Действия", label: "Заглушить все алерты (Mute)", sub: "Mute", run: () => openMuteModal("all") },
     { group: "Действия", label: "Показать только проблемные хосты", sub: "Filter", run: () => toggleIssuesFilter() },
     { group: "Навигация", label: "Дашборд", sub: "Вкладка", run: () => document.querySelector('.nav-tab[data-tab="dashboard"]')?.click() },
+    { group: "Навигация", label: "Камеры Yucca", sub: "Видеонаблюдение", run: () => document.querySelector('.nav-tab[data-tab="yucca"]')?.click() },
     { group: "Навигация", label: "Настройки → Zabbix", sub: "Раздел", run: () => goToSettingsSubtab("zabbix") },
     { group: "Навигация", label: "Настройки → Telegram", sub: "Раздел", run: () => goToSettingsSubtab("telegram") },
     { group: "Навигация", label: "Настройки → Правила и пороги", sub: "Раздел", run: () => goToSettingsSubtab("rules") },
@@ -1966,11 +1979,290 @@ window.toggleDiskChart = function (rowId, trEl) {
   if (trEl) trEl.classList.toggle("expanded", !isHidden);
 };
 
+// ---------- Yucca Video Monitoring ----------
+
+async function loadYucca(forceRefresh = false) {
+  try {
+    const data = forceRefresh
+      ? await api("/api/yucca/refresh", { method: "POST" })
+      : await api("/api/yucca/status");
+    state.yucca = data;
+    renderYucca(data);
+  } catch (err) {
+    toast(`Ошибка загрузки Yucca: ${err.message}`, "error");
+  }
+}
+
+function fmtDurationRu(startedIso, resolvedIso = null) {
+  if (!startedIso) return "—";
+  const st = new Date(startedIso).getTime();
+  const en = resolvedIso ? new Date(resolvedIso).getTime() : Date.now();
+  const sec = Math.max(0, Math.floor((en - st) / 1000));
+  if (sec < 60) return `${sec} сек`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} мин`;
+  const hrs = Math.floor(min / 60);
+  return `${hrs} ч ${min % 60} мин`;
+}
+
+function renderYucca(data) {
+  const counts = data.counts || {};
+  const g = data.globals || {};
+  const sync = data.sync || {};
+
+  const navBadge = document.getElementById("yuccaNavBadge");
+  if (navBadge) {
+    const prob = Number(counts.problem || 0);
+    navBadge.textContent = String(prob);
+    navBadge.classList.toggle("hidden", prob <= 0);
+  }
+
+  document.getElementById("yuccaHostLabel").textContent = data.host || "Dubr-Serv-Video";
+  document.getElementById("yuccaOnlineCount").textContent = counts.online ?? 0;
+  document.getElementById("yuccaTotalCount").textContent = counts.total ?? 0;
+  document.getElementById("yuccaProblemCount").textContent = counts.problem ?? 0;
+  document.getElementById("yuccaProblemSub").textContent =
+    `Офлайн: ${counts.offline ?? 0} · STALE: ${counts.stale ?? 0} (клик — фильтр)`;
+
+  const syncBanner = document.getElementById("yuccaSyncBanner");
+  if (sync.ok === false) {
+    syncBanner.textContent = `Ошибка синхронизации с Zabbix API: ${sync.error || "нет связи"}. Ложное падение камер не фиксируется.`;
+    syncBanner.classList.remove("hidden");
+  } else {
+    syncBanner.classList.add("hidden");
+  }
+  document.getElementById("yuccaSyncMeta").textContent = sync.last_ok_at
+    ? `Обновлено: ${fmtDate(sync.last_ok_at)}`
+    : "Ожидание синхронизации…";
+
+  const licEl = document.getElementById("yuccaLicenseStatus");
+  const licMeta = document.getElementById("yuccaLicenseMeta");
+  if (g.license_expired === true) {
+    licEl.textContent = "Истекла";
+    licEl.className = "kpi-value text-crit";
+  } else if (g.license_expired === false) {
+    licEl.textContent = "Активна";
+    licEl.className = "kpi-value text-ok";
+  } else {
+    licEl.textContent = "—";
+    licEl.className = "kpi-value muted";
+  }
+  if (g.license_expires_iso) {
+    const dtStr = new Date(g.license_expires_iso).toLocaleDateString("ru-RU");
+    const days = g.license_days_left !== null && g.license_days_left !== undefined
+      ? ` (${Math.max(0, Math.round(g.license_days_left))} дн.)`
+      : "";
+    licMeta.textContent = `до ${dtStr}${days}`;
+  } else {
+    licMeta.textContent = "—";
+  }
+
+  document.getElementById("yuccaFailoverVal").textContent = g.failover_total ?? "—";
+  document.getElementById("yuccaSmtpVal").textContent = g.smtp_failed ?? "—";
+  document.getElementById("yuccaCountersMeta").textContent =
+    `Δ failover: +${g.failover_delta ?? 0} · Δ smtp: +${g.smtp_delta ?? 0}`;
+
+  renderYuccaCamerasTable(data.cameras || []);
+  renderYuccaIncidentsTable(data.incidents || []);
+}
+
+function renderYuccaCamerasTable(cameras) {
+  const q = (document.getElementById("yuccaSearch")?.value || "").trim().toLowerCase();
+  const f = state.yuccaFilter || "all";
+  const filtered = cameras.filter((c) => {
+    if (f === "PROBLEM") {
+      if (c.status !== "OFFLINE" && c.status !== "STALE") return false;
+    } else if (f !== "all" && c.status !== f) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      (c.cam_name || "").toLowerCase().includes(q) ||
+      String(c.cam_id || "").toLowerCase().includes(q) ||
+      (c.cam_slug || "").toLowerCase().includes(q)
+    );
+  });
+
+  const tbody = document.getElementById("yuccaCamerasBody");
+  if (!tbody) return;
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Камеры не найдены</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered
+    .map((c) => {
+      const stCls = c.status === "ONLINE" ? "ok" : c.status === "OFFLINE" ? "down" : "warn";
+      const arch = c.archive_hours !== null && c.archive_hours !== undefined
+        ? `${Number(c.archive_hours).toFixed(1)}`
+        : "—";
+      const checked = c.last_clock ? fmtUnix(c.last_clock) : "—";
+      return `<tr>
+        <td><strong>${esc(c.cam_name || `cam-${c.cam_id}`)}</strong></td>
+        <td><code>${esc(c.cam_id)}</code></td>
+        <td>${c.cam_slug ? `<code>${esc(c.cam_slug)}</code>` : `<span class="muted">—</span>`}</td>
+        <td><span class="badge ${stCls}">${esc(c.status)}</span></td>
+        <td>${arch}</td>
+        <td class="muted">${checked}</td>
+        <td class="col-actions">
+          <span class="row-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="yucca-history" data-cam-id="${esc(c.cam_id)}">История</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="yucca-rename" data-cam-id="${esc(c.cam_id)}" data-name="${esc(c.cam_name || "")}" data-slug="${esc(c.cam_slug || "")}">Имя</button>
+          </span>
+        </td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function renderYuccaIncidentsTable(incidents) {
+  const f = state.yuccaIncFilter || "all";
+  const filtered = f === "all" ? incidents : incidents.filter((i) => i.status === f);
+  const tbody = document.getElementById("yuccaIncidentsBody");
+  if (!tbody) return;
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Инцидентов нет</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = filtered
+    .map((inc) => {
+      const stCls = inc.status === "OPEN" ? "down" : inc.status === "ACK" ? "warn" : "ok";
+      return `<tr>
+        <td><span class="badge ${stCls}">${esc(inc.status)}</span></td>
+        <td><code>${esc(inc.event_type)}</code></td>
+        <td><strong>${esc(inc.cam_name || `cam-${inc.cam_id}`)}</strong> <span class="muted">(ID: ${esc(inc.cam_id)})</span></td>
+        <td>${esc(inc.reason)}</td>
+        <td class="muted">${fmtDate(inc.started_at)}</td>
+        <td>${fmtDurationRu(inc.started_at, inc.resolved_at)}</td>
+        <td class="col-actions">
+          ${inc.status === "OPEN"
+            ? `<button type="button" class="btn btn-secondary btn-sm" data-action="yucca-ack" data-inc-id="${inc.id}">ACK</button>`
+            : `<span class="muted">—</span>`}
+        </td>
+      </tr>`;
+    })
+    .join("");
+}
+
+async function ackYuccaIncident(incId) {
+  try {
+    await api(`/api/yucca/incidents/${incId}/ack`, { method: "POST" });
+    toast("Инцидент подтверждён (ACK)", "ok");
+    loadYucca(false);
+  } catch (err) {
+    toast(`Ошибка ACK: ${err.message}`, "error");
+  }
+}
+
+function openYuccaRename(camId, name, slug) {
+  document.getElementById("yr_cam_id").value = camId;
+  document.getElementById("yr_name").value = name && !name.startsWith("cam-") ? name : "";
+  document.getElementById("yr_slug").value = slug || "";
+  openDialog("yuccaRenameModal");
+}
+
+async function openYuccaHistory(camId) {
+  document.getElementById("yhTitle").textContent = `История камеры #${camId}`;
+  document.getElementById("yhSubtitle").textContent = "";
+  document.getElementById("yhBody").innerHTML = `<div class="empty-cell">Загрузка истории…</div>`;
+  openDialog("yuccaHistoryModal");
+  try {
+    const d = await api(`/api/yucca/cameras/${encodeURIComponent(camId)}/history?hours=24`);
+    const cam = d.camera || {};
+    document.getElementById("yhTitle").textContent = cam.cam_name || `cam-${camId}`;
+    document.getElementById("yhSubtitle").innerHTML = `ID: <code>${esc(camId)}</code>${cam.cam_slug ? ` · slug: <code>${esc(cam.cam_slug)}</code>` : ""}`;
+    document.getElementById("yhBody").innerHTML = `
+      <div class="hd-charts-grid">
+        ${chartCardHtml("Running (0/1)", d.running, "", "#10b981", false)}
+        ${d.archive?.length ? chartCardHtml("Глубина архива (ч)", d.archive, " ч", "#3b82f6", false) : `<div class="chart-card"><div class="chart-header"><span class="chart-title">Глубина архива (ч)</span></div><div class="chart-empty">Метрика archive_depth не поступает для этой камеры</div></div>`}
+      </div>`;
+  } catch (err) {
+    document.getElementById("yhBody").innerHTML = `<div class="alert-banner error">${esc(err.message)}</div>`;
+  }
+}
+
+function setupYuccaControls() {
+  document.getElementById("yuccaRefreshBtn")?.addEventListener("click", () => loadYucca(true));
+  document.getElementById("yuccaSearch")?.addEventListener("input", () => {
+    if (state.yucca) renderYuccaCamerasTable(state.yucca.cameras || []);
+  });
+  document.getElementById("yuccaProblemCard")?.addEventListener("click", () => {
+    state.yuccaFilter = state.yuccaFilter === "PROBLEM" ? "all" : "PROBLEM";
+    document.querySelectorAll("#yuccaFilterPills .filter-pill").forEach((b) => {
+      const act = b.dataset.yfilter === state.yuccaFilter;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-pressed", String(act));
+    });
+    if (state.yucca) renderYuccaCamerasTable(state.yucca.cameras || []);
+  });
+
+  document.querySelectorAll("#yuccaFilterPills .filter-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.yuccaFilter = btn.dataset.yfilter || "all";
+      document.querySelectorAll("#yuccaFilterPills .filter-pill").forEach((b) => {
+        const act = b === btn;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-pressed", String(act));
+      });
+      if (state.yucca) renderYuccaCamerasTable(state.yucca.cameras || []);
+    });
+  });
+
+  document.querySelectorAll("#yuccaIncFilter .filter-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.yuccaIncFilter = btn.dataset.ifilter || "all";
+      document.querySelectorAll("#yuccaIncFilter .filter-pill").forEach((b) => {
+        const act = b === btn;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-pressed", String(act));
+      });
+      if (state.yucca) renderYuccaIncidentsTable(state.yucca.incidents || []);
+    });
+  });
+
+  document.getElementById("yuccaImportFile")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await api("/api/yucca/directory/import", {
+        method: "POST",
+        body: JSON.stringify(parsed),
+      });
+      toast(`Импортировано имён камер: ${res.imported}`, "ok");
+      loadYucca(false);
+    } catch (err) {
+      toast(`Ошибка импорта имён: ${err.message}`, "error");
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  document.getElementById("yuccaRenameForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const camId = document.getElementById("yr_cam_id").value;
+    const name = document.getElementById("yr_name").value.trim();
+    const slug = document.getElementById("yr_slug").value.trim();
+    try {
+      await api(`/api/yucca/directory/${encodeURIComponent(camId)}`, {
+        method: "PUT",
+        body: JSON.stringify({ name, slug }),
+      });
+      closeDialog("yuccaRenameModal");
+      toast("Имя камеры сохранено", "ok");
+      loadYucca(false);
+    } catch (err) {
+      toast(`Ошибка сохранения: ${err.message}`, "error");
+    }
+  });
+}
+
 // ---------- Init ----------
 
 document.addEventListener("DOMContentLoaded", async () => {
   setupNavigation();
   setupForms();
+  setupYuccaControls();
 
   document.querySelectorAll("#hdRangeGroup button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2000,5 +2292,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await loadSettings();
   await loadDashboard();
+  loadYucca(false);
   setInterval(() => loadDashboard(false), 30000);
+  setInterval(() => loadYucca(false), 30000);
 });
