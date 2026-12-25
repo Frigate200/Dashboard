@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app import config, db
 from app.alert_engine import AlertEngine
+from app.site_monitor import SiteMonitor
 from app.telegram_client import TelegramClient, TelegramError
 from app.yucca_monitor import YuccaMonitor, import_directory_payload
 from app.zabbix_client import (
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 engine = AlertEngine()
 yucca = YuccaMonitor()
+site_monitor = SiteMonitor()
 
 
 @asynccontextmanager
@@ -39,9 +41,11 @@ async def lifespan(_app: FastAPI):
     db.init_db()
     engine.start()
     yucca.start()
+    site_monitor.start()
     try:
         yield
     finally:
+        await site_monitor.stop()
         await yucca.stop()
         await engine.stop()
 
@@ -441,6 +445,93 @@ async def get_docker_container_details(
         return await _fetch_docker_container_details_impl(client, hostid, container_name, hours=hours)
     except ZabbixError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------- Websites / HTTP Monitoring ----------
+
+@app.get("/api/sites")
+async def list_sites():
+    sites = db.list_sites()
+    total = len(sites)
+    up = sum(1 for s in sites if s.get("last_status") == "up")
+    down = sum(1 for s in sites if s.get("last_status") == "down")
+    ssl_warn = sum(
+        1 for s in sites
+        if s.get("last_ssl_days") is not None and s["last_ssl_days"] <= int(s.get("ssl_warn_days") or 14)
+    )
+    return {
+        "summary": {"total": total, "up": up, "down": down, "ssl_warn": ssl_warn},
+        "sites": sites,
+    }
+
+
+@app.post("/api/sites")
+async def create_site(payload: Dict[str, Any] = Body(...)):
+    name = str(payload.get("name") or "").strip()
+    url = str(payload.get("url") or "").strip()
+    if not name or not url:
+        raise HTTPException(status_code=400, detail="Укажите название и URL сайта")
+    if not url.startswith(("http://", "https://")):
+        url = f"https://{url}"
+        payload = {**payload, "url": url}
+    site = db.create_site(payload)
+    if site.get("enabled"):
+        checked = await site_monitor.check_site(int(site["id"]), send_alerts=False)
+        if checked:
+            site = checked
+    return {"ok": True, "site": site}
+
+
+@app.put("/api/sites/{site_id}")
+async def update_site(site_id: int, payload: Dict[str, Any] = Body(...)):
+    if "url" in payload:
+        u = str(payload.get("url") or "").strip()
+        if u and not u.startswith(("http://", "https://")):
+            payload = {**payload, "url": f"https://{u}"}
+    site = db.update_site(site_id, payload)
+    if not site:
+        raise HTTPException(status_code=404, detail="Сайт не найден")
+    return {"ok": True, "site": site}
+
+
+@app.delete("/api/sites/{site_id}")
+async def delete_site(site_id: int):
+    ok = db.delete_site(site_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Сайт не найден")
+    return {"ok": True}
+
+
+@app.post("/api/sites/{site_id}/check")
+async def check_site_now(site_id: int):
+    site = await site_monitor.check_site(site_id, send_alerts=False)
+    if not site:
+        raise HTTPException(status_code=404, detail="Сайт не найден")
+    return {"ok": True, "site": site}
+
+
+@app.post("/api/sites/check-all")
+async def check_all_sites_now():
+    sites = db.list_sites()
+    for s in sites:
+        if s.get("enabled"):
+            await site_monitor.check_site(int(s["id"]), send_alerts=False)
+    return await list_sites()
+
+
+@app.get("/api/sites/{site_id}/history")
+async def get_site_history(site_id: int, hours: int = Query(default=24, ge=1, le=168)):
+    site = db.get_site(site_id)
+    if not site:
+        raise HTTPException(status_code=404, detail="Сайт не найден")
+    rows = db.get_site_history(site_id, hours=hours)
+    points = [
+        {"t": r["checked_at"], "v": round(float(r["latency_ms"]), 1)}
+        for r in rows if r.get("latency_ms") is not None
+    ]
+    ok_cnt = sum(1 for r in rows if r.get("ok"))
+    uptime_pct = round((ok_cnt / len(rows)) * 100.0, 2) if rows else None
+    return {"site": site, "points": points, "checks": len(rows), "uptime_pct": uptime_pct, "hours": hours}
 
 
 # ---------- Yucca Video Monitoring ----------

@@ -379,6 +379,16 @@ class AlertEngine:
                 f"<b>Docker-контейнеры:</b> {s.get('running', 0)} / {s.get('total', 0)} running"
                 + (f" (stopped: {s.get('stopped', 0)})" if s.get("stopped") else "")
             )
+        try:
+            sites = db.list_sites()
+            if sites:
+                sup = sum(1 for x in sites if x.get("last_status") == "up")
+                sdown = [x for x in sites if x.get("last_status") == "down"]
+                lines.append(f"<b>Сайты:</b> {sup} / {len(sites)} UP" + (f" (DOWN: {len(sdown)})" if sdown else ""))
+                if sdown:
+                    lines.append("🌐 <b>Недоступны:</b> " + ", ".join(html.escape(x["name"]) for x in sdown[:8]))
+        except Exception:
+            pass
         lines.append(f"<i>{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</i>")
         return "\n".join(lines)
 

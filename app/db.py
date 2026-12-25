@@ -168,6 +168,42 @@ def init_db() -> None:
                     ON alert_history (created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_alert_mutes_scope_host
                     ON alert_mutes (scope, hostid);
+
+                CREATE TABLE IF NOT EXISTS sites (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    expected_status INTEGER NOT NULL DEFAULT 200,
+                    timeout_sec INTEGER NOT NULL DEFAULT 10,
+                    verify_ssl INTEGER NOT NULL DEFAULT 1,
+                    ssl_warn_days INTEGER NOT NULL DEFAULT 14,
+                    check_interval_sec INTEGER NOT NULL DEFAULT 60,
+                    last_status TEXT NOT NULL DEFAULT 'unknown',
+                    last_code INTEGER,
+                    last_latency_ms REAL,
+                    last_ssl_days INTEGER,
+                    last_ssl_expires_at TEXT,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    last_checked_at TEXT,
+                    consecutive_fails INTEGER NOT NULL DEFAULT 0,
+                    down_notified INTEGER NOT NULL DEFAULT 0,
+                    down_since TEXT,
+                    last_ssl_alert_date TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS site_checks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    site_id INTEGER NOT NULL,
+                    checked_at INTEGER NOT NULL,
+                    ok INTEGER NOT NULL,
+                    status_code INTEGER,
+                    latency_ms REAL,
+                    error TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_site_checks_site_time
+                    ON site_checks (site_id, checked_at DESC);
                 """
             )
             defaults = get_env_defaults()
@@ -1040,6 +1076,172 @@ def yucca_list_incidents(limit: int = 100) -> List[Dict[str, Any]]:
             rows = conn.execute(
                 "SELECT * FROM yucca_incidents ORDER BY CASE WHEN status='OPEN' THEN 0 WHEN status='ACK' THEN 1 ELSE 2 END, id DESC LIMIT ?",
                 (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+    return [dict(r) for r in rows]
+
+
+# ---------- Websites / HTTP Monitoring ----------
+
+def _normalize_site_row(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    d["enabled"] = bool(d.get("enabled"))
+    d["verify_ssl"] = bool(d.get("verify_ssl"))
+    d["down_notified"] = bool(d.get("down_notified"))
+    return d
+
+
+def list_sites() -> List[Dict[str, Any]]:
+    with _lock:
+        conn = get_connection()
+        try:
+            rows = conn.execute("SELECT * FROM sites ORDER BY CASE WHEN last_status='down' THEN 0 WHEN last_status='unknown' THEN 1 ELSE 2 END, lower(name)").fetchall()
+        finally:
+            conn.close()
+    return [_normalize_site_row(r) for r in rows]
+
+
+def get_site(site_id: int) -> Optional[Dict[str, Any]]:
+    with _lock:
+        conn = get_connection()
+        try:
+            row = conn.execute("SELECT * FROM sites WHERE id = ?", (int(site_id),)).fetchone()
+        finally:
+            conn.close()
+    return _normalize_site_row(row) if row else None
+
+
+def create_site(data: Dict[str, Any]) -> Dict[str, Any]:
+    name = str(data.get("name") or "").strip()
+    url = str(data.get("url") or "").strip()
+    enabled = 1 if data.get("enabled", True) else 0
+    expected_status = max(100, min(599, int(data.get("expected_status") or 200)))
+    timeout_sec = max(2, min(60, int(data.get("timeout_sec") or 10)))
+    verify_ssl = 1 if data.get("verify_ssl", True) else 0
+    ssl_warn_days = max(1, min(180, int(data.get("ssl_warn_days") or 14)))
+    check_interval_sec = max(15, min(3600, int(data.get("check_interval_sec") or 60)))
+    with _lock:
+        conn = get_connection()
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO sites (name, url, enabled, expected_status, timeout_sec, verify_ssl, ssl_warn_days, check_interval_sec)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (name, url, enabled, expected_status, timeout_sec, verify_ssl, ssl_warn_days, check_interval_sec),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM sites WHERE id = ?", (int(cur.lastrowid or 0),)).fetchone()
+        finally:
+            conn.close()
+    return _normalize_site_row(row)
+
+
+def update_site(site_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    current = get_site(site_id)
+    if not current:
+        return None
+    name = str(data.get("name", current["name"])).strip()
+    url = str(data.get("url", current["url"])).strip()
+    enabled = 1 if data.get("enabled", current["enabled"]) else 0
+    expected_status = max(100, min(599, int(data.get("expected_status", current["expected_status"]) or 200)))
+    timeout_sec = max(2, min(60, int(data.get("timeout_sec", current["timeout_sec"]) or 10)))
+    verify_ssl = 1 if data.get("verify_ssl", current["verify_ssl"]) else 0
+    ssl_warn_days = max(1, min(180, int(data.get("ssl_warn_days", current["ssl_warn_days"]) or 14)))
+    check_interval_sec = max(15, min(3600, int(data.get("check_interval_sec", current["check_interval_sec"]) or 60)))
+    with _lock:
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                UPDATE sites
+                SET name=?, url=?, enabled=?, expected_status=?, timeout_sec=?, verify_ssl=?, ssl_warn_days=?, check_interval_sec=?
+                WHERE id=?
+                """,
+                (name, url, enabled, expected_status, timeout_sec, verify_ssl, ssl_warn_days, check_interval_sec, int(site_id)),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM sites WHERE id = ?", (int(site_id),)).fetchone()
+        finally:
+            conn.close()
+    return _normalize_site_row(row) if row else None
+
+
+def delete_site(site_id: int) -> bool:
+    with _lock:
+        conn = get_connection()
+        try:
+            cur = conn.execute("DELETE FROM sites WHERE id = ?", (int(site_id),))
+            conn.execute("DELETE FROM site_checks WHERE site_id = ?", (int(site_id),))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def save_site_check(
+    site_id: int,
+    *,
+    ok: bool,
+    status_code: Optional[int],
+    latency_ms: Optional[float],
+    ssl_days: Optional[int],
+    ssl_expires_at: Optional[str],
+    error: str,
+    checked_at_iso: str,
+    checked_at_ts: int,
+    consecutive_fails: int,
+    down_notified: bool,
+    down_since: Optional[str],
+    last_ssl_alert_date: Optional[str],
+) -> None:
+    cutoff = checked_at_ts - 7 * 86400
+    with _lock:
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                UPDATE sites
+                SET last_status=?, last_code=?, last_latency_ms=?, last_ssl_days=?, last_ssl_expires_at=?,
+                    last_error=?, last_checked_at=?, consecutive_fails=?, down_notified=?, down_since=?, last_ssl_alert_date=?
+                WHERE id=?
+                """,
+                (
+                    "up" if ok else "down",
+                    status_code,
+                    latency_ms,
+                    ssl_days,
+                    ssl_expires_at,
+                    error or "",
+                    checked_at_iso,
+                    int(consecutive_fails),
+                    1 if down_notified else 0,
+                    down_since,
+                    last_ssl_alert_date,
+                    int(site_id),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO site_checks (site_id, checked_at, ok, status_code, latency_ms, error) VALUES (?, ?, ?, ?, ?, ?)",
+                (int(site_id), int(checked_at_ts), 1 if ok else 0, status_code, latency_ms, error or ""),
+            )
+            conn.execute("DELETE FROM site_checks WHERE checked_at < ?", (cutoff,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_site_history(site_id: int, hours: int = 24) -> List[Dict[str, Any]]:
+    import time as _time
+    hours = max(1, min(168, int(hours or 24)))
+    since = int(_time.time()) - hours * 3600
+    with _lock:
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT checked_at, ok, status_code, latency_ms, error FROM site_checks WHERE site_id = ? AND checked_at >= ? ORDER BY checked_at ASC",
+                (int(site_id), since),
             ).fetchall()
         finally:
             conn.close()

@@ -20,6 +20,9 @@ const state = {
   dockerSort: { key: "default", dir: "desc" },
   activeDocker: null,
   activeDockerHours: 24,
+  sites: [],
+  activeSiteHistoryId: null,
+  activeSiteHistoryHours: 24,
 };
 
 function withViewTransition(fn) {
@@ -154,6 +157,14 @@ function setupDelegatedActions() {
       openHostDetail(el.dataset.hostid);
     } else if (action === "open-container") {
       openDockerDetail(el.dataset.hostid, el.dataset.name || "");
+    } else if (action === "site-check") {
+      e.stopPropagation();
+      checkSiteNow(Number(el.dataset.siteId));
+    } else if (action === "site-edit") {
+      e.stopPropagation();
+      openSiteModal(Number(el.dataset.siteId));
+    } else if (action === "site-history") {
+      openSiteHistory(Number(el.dataset.siteId));
     } else if (action === "open-override") {
       e.stopPropagation();
       openOverrideModal(el.dataset.hostid, el.dataset.name || "");
@@ -209,6 +220,9 @@ function setupNavigation() {
       });
       if (tab === "containers") {
         loadDockerContainers(false);
+      }
+      if (tab === "sites") {
+        loadSites();
       }
       if (tab === "yucca") {
         loadYucca(false);
@@ -2698,6 +2712,209 @@ function setupDockerControls() {
   });
 }
 
+// ---------- Websites / HTTP Monitoring ----------
+
+async function loadSites() {
+  try {
+    const data = await api("/api/sites");
+    state.sites = data.sites || [];
+    const s = data.summary || {};
+    const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v ?? 0); };
+    setText("siteTotal", s.total || 0);
+    setText("siteUp", s.up || 0);
+    setText("siteDown", s.down || 0);
+    setText("siteSslWarn", s.ssl_warn || 0);
+
+    const badge = document.getElementById("sitesNavBadge");
+    if (badge) {
+      if ((s.down || 0) > 0) {
+        badge.textContent = String(s.down);
+        badge.classList.remove("hidden");
+      } else {
+        badge.classList.add("hidden");
+      }
+    }
+    renderSitesTable();
+  } catch (err) {
+    toast(`Ошибка загрузки сайтов: ${err.message}`, "error");
+  }
+}
+
+function renderSitesTable() {
+  const tbody = document.getElementById("sitesTableBody");
+  if (!tbody) return;
+  const q = (document.getElementById("siteSearch")?.value || "").trim().toLowerCase();
+  const list = (state.sites || []).filter((s) => {
+    if (!q) return true;
+    return `${s.name} ${s.url} ${s.last_error || ""}`.toLowerCase().includes(q);
+  });
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">Сайты не найдены — нажмите «+ Добавить сайт»</td></tr>';
+    return;
+  }
+  tbody.innerHTML = list.map((s) => {
+    let badgeCls = "dc-badge-warn";
+    let statusLbl = "—";
+    if (!s.enabled) {
+      badgeCls = "dc-badge-muted";
+      statusLbl = "пауза";
+    } else if (s.last_status === "up") {
+      badgeCls = "dc-badge-ok";
+      statusLbl = "UP";
+    } else if (s.last_status === "down") {
+      badgeCls = "dc-badge-down";
+      statusLbl = "DOWN";
+    }
+
+    let sslHtml = "—";
+    if (s.last_ssl_days !== null && s.last_ssl_days !== undefined) {
+      const warnDays = Number(s.ssl_warn_days || 14);
+      const cls = s.last_ssl_days <= 3 ? "dc-badge-down" : (s.last_ssl_days <= warnDays ? "dc-badge-warn" : "dc-badge-ok");
+      sslHtml = `<span class="dc-badge ${cls}">${s.last_ssl_days} дн.</span>`;
+    }
+
+    const latHtml = s.last_latency_ms !== null && s.last_latency_ms !== undefined ? `${Math.round(s.last_latency_ms)} ms` : "—";
+    const checkedText = s.last_checked_at ? fmtDate(s.last_checked_at) : "—";
+    const errLine = s.last_error ? `<div class="site-err">${esc(s.last_error)}</div>` : "";
+
+    return `<tr class="dc-row-click" tabindex="0" data-action="site-history" data-site-id="${s.id}">
+      <td>
+        <div class="dc-name">${esc(s.name)}</div>
+        <div class="dc-image">${esc(s.url)}</div>
+        ${errLine}
+      </td>
+      <td><span class="dc-badge ${badgeCls}">${esc(statusLbl)}</span></td>
+      <td class="mono">${s.last_code ?? "—"}</td>
+      <td class="mono">${esc(latHtml)}</td>
+      <td>${sslHtml}</td>
+      <td class="mono muted">${esc(checkedText)}</td>
+      <td class="col-actions">
+        <span class="row-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="site-check" data-site-id="${s.id}">Проверить</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="site-edit" data-site-id="${s.id}">Изм.</button>
+        </span>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+function openSiteModal(siteId = null) {
+  const s = siteId ? (state.sites || []).find((x) => Number(x.id) === Number(siteId)) : null;
+  document.getElementById("siteModalTitle").textContent = s ? "Редактировать сайт" : "Добавить сайт";
+  document.getElementById("site_id").value = s ? String(s.id) : "";
+  document.getElementById("site_name").value = s ? s.name : "";
+  document.getElementById("site_url").value = s ? s.url : "";
+  document.getElementById("site_expected_status").value = s ? s.expected_status : 200;
+  document.getElementById("site_timeout_sec").value = s ? s.timeout_sec : 10;
+  document.getElementById("site_interval_sec").value = s ? s.check_interval_sec : 60;
+  document.getElementById("site_ssl_warn_days").value = s ? s.ssl_warn_days : 14;
+  document.getElementById("site_verify_ssl").checked = s ? !!s.verify_ssl : true;
+  document.getElementById("site_enabled").checked = s ? !!s.enabled : true;
+  document.getElementById("deleteSiteBtn").classList.toggle("hidden", !s);
+  openDialog("siteModal");
+}
+
+async function checkSiteNow(siteId) {
+  try {
+    await api(`/api/sites/${siteId}/check`, { method: "POST" });
+    toast("Проверка выполнена", "ok");
+    await loadSites();
+  } catch (err) {
+    toast(`Ошибка проверки: ${err.message}`, "error");
+  }
+}
+
+async function openSiteHistory(siteId, hours = null) {
+  if (!siteId) return;
+  if (hours !== null) state.activeSiteHistoryHours = hours;
+  state.activeSiteHistoryId = Number(siteId);
+  document.querySelectorAll("#shRangeGroup button").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.hours) === state.activeSiteHistoryHours);
+  });
+  const bodyEl = document.getElementById("shBody");
+  if (bodyEl) bodyEl.innerHTML = '<div class="empty-cell">Загрузка истории…</div>';
+  openDialog("siteHistoryModal");
+
+  try {
+    const data = await api(`/api/sites/${siteId}/history?hours=${state.activeSiteHistoryHours}`);
+    const s = data.site || {};
+    document.getElementById("shTitle").textContent = s.name || "Сайт";
+    document.getElementById("shMeta").innerHTML = `
+      <span class="meta-chip">${esc(s.url || "")}</span>
+      ${data.uptime_pct !== null ? `<span class="meta-chip">Uptime: <strong>${data.uptime_pct}%</strong> (${data.checks} пров.)</span>` : ""}
+    `;
+    const chart = buildLineChartSvg(data.points || [], " ms", "#60a5fa", false);
+    bodyEl.innerHTML = `
+      <div class="hd-chart-card">
+        <div class="hd-chart-head"><span>Время отклика (ms)</span></div>
+        ${chart}
+      </div>
+    `;
+  } catch (err) {
+    if (bodyEl) bodyEl.innerHTML = `<div class="empty-cell">Ошибка: ${esc(err.message)}</div>`;
+  }
+}
+
+function setupSiteControls() {
+  document.getElementById("addSiteBtn")?.addEventListener("click", () => openSiteModal(null));
+  document.getElementById("siteSearch")?.addEventListener("input", () => renderSitesTable());
+  document.getElementById("sitesCheckAllBtn")?.addEventListener("click", async () => {
+    try {
+      await api("/api/sites/check-all", { method: "POST" });
+      toast("Все сайты проверены", "ok");
+      await loadSites();
+    } catch (err) {
+      toast(`Ошибка: ${err.message}`, "error");
+    }
+  });
+  document.getElementById("siteForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const id = document.getElementById("site_id").value;
+    const payload = {
+      name: document.getElementById("site_name").value.trim(),
+      url: document.getElementById("site_url").value.trim(),
+      expected_status: Number(document.getElementById("site_expected_status").value || 200),
+      timeout_sec: Number(document.getElementById("site_timeout_sec").value || 10),
+      check_interval_sec: Number(document.getElementById("site_interval_sec").value || 60),
+      ssl_warn_days: Number(document.getElementById("site_ssl_warn_days").value || 14),
+      verify_ssl: document.getElementById("site_verify_ssl").checked,
+      enabled: document.getElementById("site_enabled").checked,
+    };
+    try {
+      if (id) {
+        await api(`/api/sites/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+        toast("Сайт обновлён", "ok");
+      } else {
+        await api("/api/sites", { method: "POST", body: JSON.stringify(payload) });
+        toast("Сайт добавлен и проверен", "ok");
+      }
+      closeDialog("siteModal");
+      await loadSites();
+    } catch (err) {
+      toast(`Ошибка сохранения: ${err.message}`, "error");
+    }
+  });
+  document.getElementById("deleteSiteBtn")?.addEventListener("click", async () => {
+    const id = document.getElementById("site_id").value;
+    if (!id || !confirm("Удалить сайт из мониторинга?")) return;
+    try {
+      await api(`/api/sites/${id}`, { method: "DELETE" });
+      closeDialog("siteModal");
+      toast("Сайт удалён", "ok");
+      await loadSites();
+    } catch (err) {
+      toast(`Ошибка удаления: ${err.message}`, "error");
+    }
+  });
+  document.querySelectorAll("#shRangeGroup button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (state.activeSiteHistoryId) {
+        openSiteHistory(state.activeSiteHistoryId, Number(btn.dataset.hours));
+      }
+    });
+  });
+}
+
 // ---------- Init ----------
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -2705,6 +2922,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupForms();
   setupYuccaControls();
   setupDockerControls();
+  setupSiteControls();
 
   document.querySelectorAll("#hdRangeGroup button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2739,6 +2957,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     const activeTab = document.querySelector(".tab-panel.active")?.id;
     if (activeTab === "tab-containers") {
       loadDockerContainers(false);
+    } else if (activeTab === "tab-sites") {
+      loadSites();
     }
   }, 30000);
 });
