@@ -394,14 +394,22 @@ class AlertEngine:
                     mount = disk.get("mount", "/")
                     thr = disk_crit if sev == "critical" else disk_warn
                     key = f"{hid}:disk({mount}):{sev}"
+                    free_b = disk.get("free_bytes")
+                    total_b = disk.get("total_bytes")
+                    if free_b is not None and total_b:
+                        val_text = f"{used:.1f}% (свободно {free_b / (1024 ** 3):.1f} GiB из {total_b / (1024 ** 3):.1f} GiB)"
+                    elif free_b is not None:
+                        val_text = f"{used:.1f}% (свободно {free_b / (1024 ** 3):.1f} GiB)"
+                    else:
+                        val_text = f"{used:.1f}%"
                     detected[key] = {
                         "dedup_key": key,
                         "hostid": hid,
                         "host_name": h["name"],
                         "host_ip": h.get("ip", ""),
-                        "metric_or_trigger": f"Диск {mount}",
+                        "metric_or_trigger": f"Занятое место на диске {mount}",
                         "severity": sev,
-                        "value": f"{used:.1f}%",
+                        "value": val_text,
                         "threshold": f"{thr:.1f}%",
                     }
 
@@ -829,6 +837,4 @@ def _format_alert_html(
     ]
     if alert.get("note"):
         lines.append(f"<b>Комментарий:</b> {e(str(alert['note']))}")
-    if zbx_url:
-        lines.append(f'<a href="{e(zbx_url)}">Открыть Zabbix</a>')
     return "\n".join(lines)
