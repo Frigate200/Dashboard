@@ -17,6 +17,8 @@ const state = {
   docker: null,
   dockerFilter: "all",
   dockerHostFilter: "all",
+  activeDocker: null,
+  activeDockerHours: 24,
 };
 
 function withViewTransition(fn) {
@@ -149,6 +151,8 @@ function setupDelegatedActions() {
     const action = el.dataset.action;
     if (action === "open-host") {
       openHostDetail(el.dataset.hostid);
+    } else if (action === "open-container") {
+      openDockerDetail(el.dataset.hostid, el.dataset.name || "");
     } else if (action === "open-override") {
       e.stopPropagation();
       openOverrideModal(el.dataset.hostid, el.dataset.name || "");
@@ -2328,6 +2332,14 @@ function fmtBytesCompact(bytes) {
   return `${Math.round(b)} B`;
 }
 
+function fmtRateBytes(bps) {
+  if (bps === null || bps === undefined || Number.isNaN(bps)) return "—";
+  const b = Number(bps);
+  if (b >= 1024 ** 2) return `${(b / 1024 ** 2).toFixed(2)} MB/s`;
+  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB/s`;
+  return `${Math.round(b)} B/s`;
+}
+
 function fmtDockerUptime(sec) {
   if (sec === null || sec === undefined || sec < 0) return "—";
   const s = Math.floor(sec);
@@ -2339,10 +2351,24 @@ function fmtDockerUptime(sec) {
   return `${Math.max(1, m)}м`;
 }
 
+function getDockerBadge(c) {
+  if (c.oom_killed) return { cls: "dc-badge-down", label: "OOM killed" };
+  if (c.dead) return { cls: "dc-badge-down", label: "dead" };
+  if (c.restarting) return { cls: "dc-badge-warn", label: "restarting" };
+  if (!c.running) {
+    return {
+      cls: "dc-badge-down",
+      label: c.exit_code !== null && c.exit_code !== undefined ? `${c.status} (${c.exit_code})` : c.status,
+    };
+  }
+  if (c.paused) return { cls: "dc-badge-warn", label: "paused" };
+  return { cls: "dc-badge-ok", label: c.status || "running" };
+}
+
 async function loadDockerContainers(forceRefresh = false) {
   const tbody = document.getElementById("dockerTableBody");
   if (!state.docker && tbody) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">Загрузка контейнеров…</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Загрузка контейнеров…</td></tr>';
   }
   try {
     const data = await api(`/api/docker/containers?refresh=${forceRefresh ? "true" : "false"}`);
@@ -2351,7 +2377,7 @@ async function loadDockerContainers(forceRefresh = false) {
     if (forceRefresh) toast("Список контейнеров обновлён", "ok");
   } catch (err) {
     if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Ошибка загрузки: ${esc(err.message)}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">Ошибка загрузки: ${esc(err.message)}</td></tr>`;
     }
     toast(`Ошибка Docker: ${err.message}`, "error");
   }
@@ -2367,8 +2393,31 @@ function renderDockerContainers() {
   setText("dcStopped", s.stopped || 0);
   setText("dcRestarts", (s.restarting || 0) + (s.oom_killed || 0));
 
-  const hostSelect = document.getElementById("dockerHostFilter");
   const hosts = data.hosts || [];
+  const metaWrap = document.getElementById("dockerHostsMeta");
+  if (metaWrap) {
+    if (hosts.length) {
+      metaWrap.classList.remove("hidden");
+      metaWrap.innerHTML = hosts.map((h) => {
+        const parts = [];
+        if (h.server_version) parts.push(`Docker ${esc(h.server_version)}`);
+        if (h.os) parts.push(esc(h.os));
+        if (h.driver) parts.push(esc(h.driver));
+        if (h.containers_size !== null && h.containers_size !== undefined) parts.push(`Контейнеры: <strong>${fmtBytesCompact(h.containers_size)}</strong>`);
+        if (h.volumes_size !== null && h.volumes_size !== undefined) parts.push(`Volumes: <strong>${fmtBytesCompact(h.volumes_size)}</strong>`);
+        if (h.images_size) parts.push(`Образы: <strong>${fmtBytesCompact(h.images_size)}</strong>`);
+        return `<div class="docker-host-pill">
+          <button type="button" class="link-btn" data-action="open-host" data-hostid="${esc(h.hostid)}"><strong>${esc(h.name)}</strong></button>
+          <span class="docker-host-sep">·</span>
+          <span>${parts.join(' <span class="docker-host-sep">·</span> ')}</span>
+        </div>`;
+      }).join("");
+    } else {
+      metaWrap.classList.add("hidden");
+    }
+  }
+
+  const hostSelect = document.getElementById("dockerHostFilter");
   if (hostSelect) {
     if (hosts.length > 1) {
       hostSelect.classList.remove("hidden");
@@ -2401,32 +2450,17 @@ function renderDockerContainers() {
   const tbody = document.getElementById("dockerTableBody");
   if (!tbody) return;
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">Контейнеры не найдены</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Контейнеры не найдены</td></tr>';
     return;
   }
 
   tbody.innerHTML = list.map((c) => {
-    let badgeClass = "dc-badge-ok";
-    let statusLabel = c.status || "running";
-    if (c.oom_killed) {
-      badgeClass = "dc-badge-down";
-      statusLabel = "OOM killed";
-    } else if (c.dead) {
-      badgeClass = "dc-badge-down";
-      statusLabel = "dead";
-    } else if (c.restarting) {
-      badgeClass = "dc-badge-warn";
-      statusLabel = "restarting";
-    } else if (!c.running) {
-      badgeClass = "dc-badge-down";
-      statusLabel = c.exit_code !== null && c.exit_code !== undefined ? `${c.status} (${c.exit_code})` : c.status;
-    } else if (c.paused) {
-      badgeClass = "dc-badge-warn";
-      statusLabel = "paused";
-    }
-
+    const badge = getDockerBadge(c);
     const cpuText = c.cpu_pct !== null && c.cpu_pct !== undefined && c.running ? `${c.cpu_pct.toFixed(2)}%` : "—";
     const memText = c.memory_bytes !== null && c.memory_bytes !== undefined && c.running ? fmtBytesCompact(c.memory_bytes) : "—";
+    const netText = c.running && (c.net_rx_bps !== null || c.net_tx_bps !== null)
+      ? `<span class="dc-net-in">↓ ${fmtRateBytes(c.net_rx_bps)}</span><br><span class="dc-net-out">↑ ${fmtRateBytes(c.net_tx_bps)}</span>`
+      : "—";
     const uptimeText = c.running
       ? fmtDockerUptime(c.uptime_sec)
       : (c.finished_at ? `стоп ${fmtUnix(c.finished_at)}` : "—");
@@ -2434,7 +2468,7 @@ function renderDockerContainers() {
       ? `<span class="dc-restart-warn">${c.restart_count}</span>`
       : "0";
 
-    return `<tr>
+    return `<tr class="dc-row-click" tabindex="0" data-action="open-container" data-hostid="${esc(c.hostid)}" data-name="${esc(c.name)}">
       <td>
         <div class="dc-name">${esc(c.name)}</div>
         <div class="dc-image">${esc(c.image || "—")}</div>
@@ -2442,13 +2476,126 @@ function renderDockerContainers() {
       <td>
         <button type="button" class="link-btn" data-action="open-host" data-hostid="${esc(c.hostid)}">${esc(c.host_name)}</button>
       </td>
-      <td><span class="dc-badge ${badgeClass}">${esc(statusLabel)}</span></td>
+      <td><span class="dc-badge ${badge.cls}">${esc(badge.label)}</span></td>
       <td class="mono">${esc(cpuText)}</td>
       <td class="mono">${esc(memText)}</td>
+      <td class="mono dc-net-cell">${netText}</td>
       <td class="mono muted">${esc(uptimeText)}</td>
       <td class="mono">${restartsText}</td>
     </tr>`;
   }).join("");
+}
+
+async function openDockerDetail(hostid, name, hours = null) {
+  if (!hostid || !name) return;
+  if (hours !== null) state.activeDockerHours = hours;
+  state.activeDocker = { hostid: String(hostid), name: String(name) };
+
+  document.querySelectorAll("#ddRangeGroup button").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.hours) === state.activeDockerHours);
+  });
+
+  const titleEl = document.getElementById("ddTitle");
+  const metaEl = document.getElementById("ddMeta");
+  const bodyEl = document.getElementById("ddBody");
+  if (titleEl) titleEl.textContent = name;
+  if (metaEl) metaEl.innerHTML = "";
+  if (bodyEl) bodyEl.innerHTML = '<div class="empty-cell">Загрузка показателей контейнера…</div>';
+  openDialog("dockerDetailModal");
+
+  try {
+    const data = await api(
+      `/api/docker/containers/${encodeURIComponent(hostid)}/${encodeURIComponent(name)}/details?hours=${state.activeDockerHours}`
+    );
+    renderDockerDetail(data);
+  } catch (err) {
+    if (bodyEl) bodyEl.innerHTML = `<div class="empty-cell">Ошибка: ${esc(err.message)}</div>`;
+  }
+}
+
+function renderDockerDetail(data) {
+  const c = data.container || {};
+  const ch = data.charts || {};
+  const badge = getDockerBadge(c);
+  const metaEl = document.getElementById("ddMeta");
+  if (metaEl) {
+    metaEl.innerHTML = `
+      <span class="dc-badge ${badge.cls}">${esc(badge.label)}</span>
+      <span class="meta-chip">${esc(c.host_name || "")}</span>
+      ${c.image ? `<span class="meta-chip">${esc(c.image)}</span>` : ""}
+    `;
+  }
+
+  const cpuChart = buildLineChartSvg(ch.cpu || [], "%", "#60a5fa", false);
+  const ramChart = buildLineChartSvg(ch.ram_mb || [], " MiB", "#34d399", false);
+  const netChart = buildDualLineChartSvg(ch.net_rx || [], ch.net_tx || [], (v) => fmtRateBytes(v));
+
+  const bodyEl = document.getElementById("ddBody");
+  if (!bodyEl) return;
+
+  const kv = [
+    ["Образ", c.image || "—"],
+    ["PID", c.pid ?? "—"],
+    ["Рестарты", c.restart_count ?? 0],
+    ["Exit code", c.exit_code ?? "—"],
+    ["vCPU (online)", c.online_cpus ?? "—"],
+    ["CPU user / kernel", c.cpu_user_rate !== null || c.cpu_kernel_rate !== null ? `${c.cpu_user_rate ?? "—"}s / ${c.cpu_kernel_rate ?? "—"}s` : "—"],
+    ["Throttling", c.throttled_periods !== null ? `${c.throttled_periods} периодов (${c.throttled_time ?? 0}s)` : "—"],
+    ["Пик RAM", c.mem_max_bytes ? fmtBytesCompact(c.mem_max_bytes) : "—"],
+    ["Пакеты RX / TX", c.net_rx_pps !== null || c.net_tx_pps !== null ? `${c.net_rx_pps ?? 0} / ${c.net_tx_pps ?? 0} pps` : "—"],
+    ["Ошибки RX / TX", c.net_rx_errors !== null || c.net_tx_errors !== null ? `${c.net_rx_errors ?? 0} / ${c.net_tx_errors ?? 0}` : "—"],
+    ["Создан", c.created_at ? fmtUnix(c.created_at) : "—"],
+    ["Запущен", c.started_at ? fmtUnix(c.started_at) : "—"],
+    ["Остановлен", c.finished_at ? fmtUnix(c.finished_at) : "—"],
+  ];
+
+  bodyEl.innerHTML = `
+    ${c.error ? `<div class="alert-banner error">${esc(c.error)}</div>` : ""}
+    <div class="hd-kpi-grid">
+      <div class="hd-kpi">
+        <span class="hd-kpi-label">CPU</span>
+        <strong class="hd-kpi-val">${c.cpu_pct !== null && c.running ? `${c.cpu_pct.toFixed(2)}%` : "—"}</strong>
+        <span class="hd-kpi-sub">${c.online_cpus ? `${c.online_cpus} vCPU` : "—"}</span>
+      </div>
+      <div class="hd-kpi">
+        <span class="hd-kpi-label">RAM</span>
+        <strong class="hd-kpi-val">${c.memory_bytes !== null && c.running ? fmtBytesCompact(c.memory_bytes) : "—"}</strong>
+        <span class="hd-kpi-sub">${c.mem_max_bytes ? `пик ${fmtBytesCompact(c.mem_max_bytes)}` : "текущее"}</span>
+      </div>
+      <div class="hd-kpi">
+        <span class="hd-kpi-label">СЕТЬ ↓ / ↑</span>
+        <strong class="hd-kpi-val dc-kpi-net">${c.running ? fmtRateBytes(c.net_rx_bps) : "—"}</strong>
+        <span class="hd-kpi-sub">${c.running ? `↑ ${fmtRateBytes(c.net_tx_bps)}` : "остановлен"}</span>
+      </div>
+      <div class="hd-kpi">
+        <span class="hd-kpi-label">UPTIME</span>
+        <strong class="hd-kpi-val">${c.running ? fmtDockerUptime(c.uptime_sec) : "—"}</strong>
+        <span class="hd-kpi-sub">PID ${c.pid ?? "—"} · рестартов: ${c.restart_count ?? 0}</span>
+      </div>
+    </div>
+
+    <div class="hd-charts-grid">
+      <div class="hd-chart-card">
+        <div class="hd-chart-head"><span>CPU (%)</span></div>
+        ${cpuChart}
+      </div>
+      <div class="hd-chart-card">
+        <div class="hd-chart-head"><span>RAM (MiB)</span></div>
+        ${ramChart}
+      </div>
+      <div class="hd-chart-card hd-chart-wide">
+        <div class="hd-chart-head"><span>Сеть (RX ↓ зелёный · TX ↑ синий)</span></div>
+        ${netChart}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">Подробности контейнера</h3></div>
+      <div class="dc-kv-grid">
+        ${kv.map(([k, v]) => `<div class="dc-kv"><span class="dc-kv-k">${esc(k)}</span><span class="dc-kv-v mono">${esc(v)}</span></div>`).join("")}
+      </div>
+    </div>
+  `;
 }
 
 function setupDockerControls() {
@@ -2469,6 +2616,19 @@ function setupDockerControls() {
   });
   document.getElementById("dockerSearch")?.addEventListener("input", () => renderDockerContainers());
   document.getElementById("dockerRefreshBtn")?.addEventListener("click", () => loadDockerContainers(true));
+  document.querySelectorAll("#ddRangeGroup button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (state.activeDocker) {
+        openDockerDetail(state.activeDocker.hostid, state.activeDocker.name, Number(btn.dataset.hours));
+      }
+    });
+  });
+  document.getElementById("ddOpenHostBtn")?.addEventListener("click", () => {
+    if (state.activeDocker) {
+      closeDialog("dockerDetailModal");
+      openHostDetail(state.activeDocker.hostid);
+    }
+  });
 }
 
 // ---------- Init ----------

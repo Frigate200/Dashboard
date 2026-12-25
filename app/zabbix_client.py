@@ -929,19 +929,23 @@ async def _fetch_docker_containers_impl(client: "ZabbixClient") -> Dict[str, Any
         "item.get",
         {
             "output": ["hostid", "key_", "name", "lastvalue", "units", "lastclock"],
-            "search": {"key_": "docker.container_"},
+            "search": {"key_": "docker."},
             "filter": {"status": "0", "state": "0"},
         },
     ) or []
 
-    host_ids = sorted({str(it["hostid"]) for it in items if it.get("hostid")})
+    # Collect hosts that have any docker.container_* items
+    docker_host_ids = sorted({
+        str(it["hostid"]) for it in items
+        if it.get("hostid") and (it.get("key_") or "").startswith("docker.container_")
+    })
     hosts_meta: Dict[str, Dict[str, Any]] = {}
-    if host_ids:
+    if docker_host_ids:
         raw_hosts = await client.call(
             "host.get",
             {
                 "output": ["hostid", "host", "name"],
-                "hostids": host_ids,
+                "hostids": docker_host_ids,
                 "selectInterfaces": ["ip", "dns", "main"],
             },
         ) or []
@@ -953,6 +957,14 @@ async def _fetch_docker_containers_impl(client: "ZabbixClient") -> Dict[str, Any
                 "hostid": hid,
                 "name": h.get("name") or h.get("host", hid),
                 "ip": primary.get("ip") or primary.get("dns") or "",
+                "server_version": "",
+                "os": "",
+                "driver": "",
+                "containers_size": None,
+                "volumes_size": None,
+                "images_size": 0.0,
+                "goroutines": None,
+                "nfd": None,
             }
 
     now = int(time.time())
@@ -977,23 +989,65 @@ async def _fetch_docker_containers_impl(client: "ZabbixClient") -> Dict[str, Any
                 "exit_code": None,
                 "error": "",
                 "restart_count": 0,
+                "pid": None,
+                "created_at": None,
                 "started_at": None,
                 "finished_at": None,
                 "uptime_sec": None,
                 "cpu_pct": None,
+                "online_cpus": None,
                 "memory_bytes": None,
+                "mem_max_bytes": None,
+                "net_rx_bps": None,
+                "net_tx_bps": None,
+                "net_rx_pps": None,
+                "net_tx_pps": None,
+                "net_rx_errors": None,
+                "net_tx_errors": None,
                 "lastclock": 0,
             }
         return cmap[k]
 
     for it in items:
+        hid = str(it.get("hostid") or "")
+        if hid not in hosts_meta:
+            continue
         key = it.get("key_") or ""
+        raw_val = it.get("lastvalue")
+        val = _safe_float(raw_val)
+        hm = hosts_meta[hid]
+
+        # Host-level Docker daemon metrics
+        if key == "docker.server_version" and raw_val:
+            hm["server_version"] = str(raw_val).strip()
+            continue
+        if key == "docker.operating_system" and raw_val:
+            hm["os"] = str(raw_val).strip()
+            continue
+        if key == "docker.driver" and raw_val:
+            hm["driver"] = str(raw_val).strip()
+            continue
+        if key == "docker.containers_size" and val is not None:
+            hm["containers_size"] = max(0.0, val)
+            continue
+        if key == "docker.volumes_size" and val is not None:
+            hm["volumes_size"] = max(0.0, val)
+            continue
+        if key.startswith("docker.image.size[") and val is not None:
+            hm["images_size"] += max(0.0, val)
+            continue
+        if key == "docker.goroutines" and val is not None:
+            hm["goroutines"] = int(val)
+            continue
+        if key == "docker.nfd" and val is not None:
+            hm["nfd"] = int(val)
+            continue
+
+        if not (key.startswith("docker.container_") or key.startswith("docker.networks.")):
+            continue
         cname = _extract_docker_name(key)
         if not cname:
             continue
-        hid = str(it.get("hostid") or "")
-        raw_val = it.get("lastvalue")
-        val = _safe_float(raw_val)
         c = _get(hid, cname)
         lc = int(it.get("lastclock") or 0)
         if lc > c["lastclock"]:
@@ -1022,13 +1076,19 @@ async def _fetch_docker_containers_impl(client: "ZabbixClient") -> Dict[str, Any
         elif key.startswith("docker.container_info.state.exitcode["):
             if val is not None:
                 c["exit_code"] = int(val)
+        elif key.startswith("docker.container_info.state.pid["):
+            if val is not None and val > 0:
+                c["pid"] = int(val)
         elif key.startswith("docker.container_info.state.error["):
             c["error"] = str(raw_val or "").strip()
         elif key.startswith("docker.container_info.restart_count["):
             if val is not None:
                 c["restart_count"] = int(val)
+        elif key.startswith("docker.container_info.created["):
+            if val is not None and val > 946684800:
+                c["created_at"] = int(val)
         elif key.startswith("docker.container_info.started["):
-            if val is not None and val > 946684800:  # after year 2000 (ignores Go zero time)
+            if val is not None and val > 946684800:
                 c["started_at"] = int(val)
         elif key.startswith("docker.container_info.finished["):
             if val is not None and val > 946684800:
@@ -1036,9 +1096,33 @@ async def _fetch_docker_containers_impl(client: "ZabbixClient") -> Dict[str, Any
         elif key.startswith("docker.container_stats.cpu_pct_usage["):
             if val is not None:
                 c["cpu_pct"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.container_stats.online_cpus["):
+            if val is not None:
+                c["online_cpus"] = int(val)
         elif key.startswith("docker.container_stats.memory.usage["):
             if val is not None:
                 c["memory_bytes"] = max(0.0, val)
+        elif key.startswith("docker.container_stats.memory.max_usage["):
+            if val is not None and val > 0:
+                c["mem_max_bytes"] = max(0.0, val)
+        elif key.startswith("docker.networks.rx_bytes["):
+            if val is not None:
+                c["net_rx_bps"] = max(0.0, val)
+        elif key.startswith("docker.networks.tx_bytes["):
+            if val is not None:
+                c["net_tx_bps"] = max(0.0, val)
+        elif key.startswith("docker.networks.rx_packets["):
+            if val is not None:
+                c["net_rx_pps"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.networks.tx_packets["):
+            if val is not None:
+                c["net_tx_pps"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.networks.rx_errors["):
+            if val is not None:
+                c["net_rx_errors"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.networks.tx_errors["):
+            if val is not None:
+                c["net_tx_errors"] = round(max(0.0, val), 2)
 
     containers = []
     for c in cmap.values():
@@ -1084,6 +1168,173 @@ async def _fetch_docker_containers_impl(client: "ZabbixClient") -> Dict[str, Any
         "hosts": sorted(hosts_meta.values(), key=lambda x: x["name"].lower()),
         "containers": containers,
     }
+
+
+async def _fetch_docker_container_details_impl(
+    client: "ZabbixClient",
+    hostid: str,
+    container_name: str,
+    hours: int = 24,
+) -> Dict[str, Any]:
+    hours = max(1, min(int(hours or 24), 168))
+    cname_clean = container_name.strip().lstrip("/")
+
+    raw_hosts = await client.call(
+        "host.get",
+        {
+            "output": ["hostid", "host", "name"],
+            "hostids": [str(hostid)],
+            "selectInterfaces": ["ip", "dns", "main"],
+        },
+    ) or []
+    if not raw_hosts:
+        raise ZabbixError(f"Хост {hostid} не найден")
+    h = raw_hosts[0]
+    ifaces = h.get("interfaces") or []
+    primary = next((i for i in ifaces if str(i.get("main")) == "1"), ifaces[0] if ifaces else {})
+    host_name = h.get("name") or h.get("host", str(hostid))
+    host_ip = primary.get("ip") or primary.get("dns") or ""
+
+    items = await client.call(
+        "item.get",
+        {
+            "output": ["itemid", "key_", "name", "lastvalue", "units", "value_type", "lastclock"],
+            "hostids": [str(hostid)],
+            "search": {"key_": f'/{cname_clean}"'},
+            "filter": {"status": "0", "state": "0"},
+        },
+    ) or []
+
+    now = int(time.time())
+    info: Dict[str, Any] = {
+        "hostid": str(hostid),
+        "host_name": host_name,
+        "host_ip": host_ip,
+        "name": cname_clean,
+        "image": "",
+        "status": "unknown",
+        "running": None,
+        "restarting": False,
+        "paused": False,
+        "dead": False,
+        "oom_killed": False,
+        "exit_code": None,
+        "error": "",
+        "restart_count": 0,
+        "pid": None,
+        "created_at": None,
+        "started_at": None,
+        "finished_at": None,
+        "uptime_sec": None,
+        "cpu_pct": None,
+        "cpu_user_rate": None,
+        "cpu_kernel_rate": None,
+        "throttled_periods": None,
+        "throttled_time": None,
+        "online_cpus": None,
+        "memory_bytes": None,
+        "mem_max_bytes": None,
+        "net_rx_bps": None,
+        "net_tx_bps": None,
+        "net_rx_pps": None,
+        "net_tx_pps": None,
+        "net_rx_errors": None,
+        "net_tx_errors": None,
+    }
+    chart_items: Dict[str, Optional[Dict[str, Any]]] = {"cpu": None, "ram": None, "rx": None, "tx": None}
+
+    for it in items:
+        key = it.get("key_") or ""
+        if _extract_docker_name(key) != cname_clean:
+            continue
+        raw_val = it.get("lastvalue")
+        val = _safe_float(raw_val)
+
+        if key.startswith("docker.container_info.image["):
+            info["image"] = str(raw_val or "").strip()
+        elif key.startswith("docker.container_info.state.status[") and raw_val:
+            info["status"] = str(raw_val).strip().lower()
+        elif key.startswith("docker.container_info.state.running[") and val is not None:
+            info["running"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.restarting[") and val is not None:
+            info["restarting"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.paused[") and val is not None:
+            info["paused"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.dead[") and val is not None:
+            info["dead"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.oomkilled[") and val is not None:
+            info["oom_killed"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.exitcode[") and val is not None:
+            info["exit_code"] = int(val)
+        elif key.startswith("docker.container_info.state.pid[") and val is not None and val > 0:
+            info["pid"] = int(val)
+        elif key.startswith("docker.container_info.state.error["):
+            info["error"] = str(raw_val or "").strip()
+        elif key.startswith("docker.container_info.restart_count[") and val is not None:
+            info["restart_count"] = int(val)
+        elif key.startswith("docker.container_info.created[") and val is not None and val > 946684800:
+            info["created_at"] = int(val)
+        elif key.startswith("docker.container_info.started[") and val is not None and val > 946684800:
+            info["started_at"] = int(val)
+        elif key.startswith("docker.container_info.finished[") and val is not None and val > 946684800:
+            info["finished_at"] = int(val)
+        elif key.startswith("docker.container_stats.cpu_pct_usage["):
+            chart_items["cpu"] = it
+            if val is not None:
+                info["cpu_pct"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.container_stats.cpu_usage.user.rate[") and val is not None:
+            info["cpu_user_rate"] = round(max(0.0, val), 4)
+        elif key.startswith("docker.container_stats.cpu_usage.kernel.rate[") and val is not None:
+            info["cpu_kernel_rate"] = round(max(0.0, val), 4)
+        elif key.startswith("docker.container_stats.cpu_usage.throttled_periods[") and val is not None:
+            info["throttled_periods"] = int(val)
+        elif key.startswith("docker.container_stats.cpu_usage.throttled_time[") and val is not None:
+            info["throttled_time"] = round(max(0.0, val), 3)
+        elif key.startswith("docker.container_stats.online_cpus[") and val is not None:
+            info["online_cpus"] = int(val)
+        elif key.startswith("docker.container_stats.memory.usage["):
+            chart_items["ram"] = it
+            if val is not None:
+                info["memory_bytes"] = max(0.0, val)
+        elif key.startswith("docker.container_stats.memory.max_usage[") and val is not None and val > 0:
+            info["mem_max_bytes"] = max(0.0, val)
+        elif key.startswith("docker.networks.rx_bytes["):
+            chart_items["rx"] = it
+            if val is not None:
+                info["net_rx_bps"] = max(0.0, val)
+        elif key.startswith("docker.networks.tx_bytes["):
+            chart_items["tx"] = it
+            if val is not None:
+                info["net_tx_bps"] = max(0.0, val)
+        elif key.startswith("docker.networks.rx_packets[") and val is not None:
+            info["net_rx_pps"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.networks.tx_packets[") and val is not None:
+            info["net_tx_pps"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.networks.rx_errors[") and val is not None:
+            info["net_rx_errors"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.networks.tx_errors[") and val is not None:
+            info["net_tx_errors"] = round(max(0.0, val), 2)
+
+    if info["status"] == "unknown" and info["running"] is not None:
+        info["status"] = "running" if info["running"] else "exited"
+    if info["running"] is None:
+        info["running"] = info["status"] == "running"
+    if info["running"] and info["started_at"]:
+        info["uptime_sec"] = max(0, now - info["started_at"])
+
+    time_from = now - hours * 3600
+    charts: Dict[str, Any] = {"cpu": [], "ram_mb": [], "net_rx": [], "net_tx": []}
+    if chart_items["cpu"]:
+        charts["cpu"] = await client._fetch_history_series(chart_items["cpu"], time_from)
+    if chart_items["ram"]:
+        raw_ram = await client._fetch_history_series(chart_items["ram"], time_from)
+        charts["ram_mb"] = [{"t": p["t"], "v": round(p["v"] / (1024 ** 2), 1)} for p in raw_ram]
+    if chart_items["rx"]:
+        charts["net_rx"] = await client._fetch_history_series(chart_items["rx"], time_from)
+    if chart_items["tx"]:
+        charts["net_tx"] = await client._fetch_history_series(chart_items["tx"], time_from)
+
+    return {"container": info, "charts": charts, "hours": hours}
 
 
 def _safe_float(val: Any) -> Optional[float]:

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zabbix Monitor — Панель мониторинга</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225f" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225g" />
 </head>
 <body>
 <div class="app-shell">
@@ -238,6 +238,8 @@
         </div>
       </div>
 
+      <div id="dockerHostsMeta" class="docker-hosts-meta hidden"></div>
+
       <div class="card">
         <div class="card-header docker-toolbar">
           <div class="docker-toolbar-left">
@@ -264,12 +266,13 @@
                 <th>Статус</th>
                 <th>CPU</th>
                 <th>RAM</th>
+                <th>Сеть ↓ / ↑</th>
                 <th>Uptime</th>
                 <th>Рестарты</th>
               </tr>
             </thead>
             <tbody id="dockerTableBody">
-              <tr><td colspan="7" class="empty-cell">Загрузка контейнеров…</td></tr>
+              <tr><td colspan="8" class="empty-cell">Загрузка контейнеров…</td></tr>
             </tbody>
           </table>
         </div>
@@ -850,6 +853,29 @@
     <div id="cmdResults" class="cmd-results" role="listbox"></div>
   </dialog>
 
-  <script src="/static/app.js?v=20261225f"></script>
+  <!-- ==================== DOCKER CONTAINER DETAIL MODAL ==================== -->
+  <dialog id="dockerDetailModal" class="modal-dialog modal-xl" closedby="any" aria-labelledby="ddTitle">
+    <div class="modal-header hd-header">
+      <div class="hd-title-wrap">
+        <h2 id="ddTitle">Контейнер</h2>
+        <div class="hd-meta" id="ddMeta"></div>
+      </div>
+      <div class="hd-actions">
+        <div class="range-group" id="ddRangeGroup" role="group" aria-label="Период графиков">
+          <button type="button" class="btn btn-secondary btn-sm" data-hours="1">1ч</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-hours="6">6ч</button>
+          <button type="button" class="btn btn-secondary btn-sm active" data-hours="24">24ч</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-hours="168">7д</button>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="ddOpenHostBtn">Открыть хост</button>
+        <button type="button" class="btn-icon" data-close="dockerDetailModal" aria-label="Закрыть">&times;</button>
+      </div>
+    </div>
+    <div id="ddBody" class="hd-body">
+      <div class="empty-cell">Загрузка показателей...</div>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js?v=20261225g"></script>
 </body>
 </html>

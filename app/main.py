@@ -14,7 +14,12 @@ from app import config, db
 from app.alert_engine import AlertEngine
 from app.telegram_client import TelegramClient, TelegramError
 from app.yucca_monitor import YuccaMonitor, import_directory_payload
-from app.zabbix_client import ZabbixClient, ZabbixError, _fetch_docker_containers_impl
+from app.zabbix_client import (
+    ZabbixClient,
+    ZabbixError,
+    _fetch_docker_container_details_impl,
+    _fetch_docker_containers_impl,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -411,6 +416,29 @@ async def get_docker_containers(refresh: bool = Query(default=False)):
         _docker_cache["ts"] = now
         _docker_cache["data"] = data
         return data
+    except ZabbixError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/docker/containers/{hostid}/{container_name}/details")
+async def get_docker_container_details(
+    hostid: str,
+    container_name: str,
+    hours: int = Query(default=24, ge=1, le=168),
+):
+    settings = db.get_raw_settings()
+    zbx_url = (settings.get("zabbix_url") or "").strip()
+    zbx_token = (settings.get("zabbix_api_token") or "").strip()
+    if not zbx_url or not zbx_token:
+        raise HTTPException(status_code=400, detail="Zabbix не настроен")
+    client = ZabbixClient(
+        url=zbx_url,
+        api_token=zbx_token,
+        auth_mode=settings.get("zabbix_auth_mode", "bearer"),
+        verify_ssl=bool(settings.get("verify_ssl", True)),
+    )
+    try:
+        return await _fetch_docker_container_details_impl(client, hostid, container_name, hours=hours)
     except ZabbixError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
