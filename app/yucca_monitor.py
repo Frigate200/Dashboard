@@ -644,7 +644,7 @@ def _apply_item_camera_name(cam: Dict[str, Any], item: Dict[str, Any]) -> None:
         if not tval:
             continue
         if tname in ("cam_name", "camera_name", "name") and not cam["cam_name"]:
-            cam["cam_name"] = tval
+            cam["cam_name"] = _fix_mojibake(tval)
             cam["name_source"] = "lld"
         elif tname in ("cam_slug", "camera_slug", "slug") and not cam["cam_slug"]:
             cam["cam_slug"] = tval
@@ -655,12 +655,12 @@ def _apply_item_camera_name(cam: Dict[str, Any], item: Dict[str, Any]) -> None:
             # Handle prototype "Camera {#CAM_NAME} running [{#CAM_ID}]"
             m_proto = re.match(r"^Camera\s+(.+?)\s+(?:running|archive_depth)\s*\[", iname, flags=re.I)
             if m_proto:
-                cam["cam_name"] = m_proto.group(1).strip()
+                cam["cam_name"] = _fix_mojibake(m_proto.group(1).strip())
                 cam["name_source"] = "lld"
             else:
                 cleaned = re.sub(r"\s*[:\-]\s*(running|archive.*|status).*$", "", iname, flags=re.I).strip()
                 if cleaned:
-                    cam["cam_name"] = cleaned
+                    cam["cam_name"] = _fix_mojibake(cleaned)
                     cam["name_source"] = "lld"
 
 
@@ -759,6 +759,19 @@ def _cam_sort_key(cid: str) -> Tuple[int, str]:
         return (0, f"{int(cid):08d}")
     except ValueError:
         return (1, str(cid))
+
+
+def _fix_mojibake(text: str) -> str:
+    """Repair UTF-8 bytes mis-decoded as Latin-1 (e.g. 'Ð\\xa0ÐµÑ\\x81...' -> 'Рес...')."""
+    if not text:
+        return text
+    try:
+        fixed = text.encode("latin1").decode("utf-8")
+        if any("\u0400" <= ch <= "\u04ff" for ch in fixed):
+            return fixed
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        pass
+    return text
 
 
 def _safe_float(val: Any) -> Optional[float]:
