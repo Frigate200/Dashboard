@@ -561,7 +561,21 @@ function hostCardHtml(h, s) {
   const badge = st === "up" ? `<span class="badge ok">UP</span>` : st === "down" ? `<span class="badge down">DOWN</span>` : `<span class="badge">UNKNOWN</span>`;
   const topIssue = getTopHostIssue(h, s);
   const uptimeText = h.uptime_sec ? `up ${fmtUptime(h.uptime_sec)}` : "";
+  const y = h.yucca;
+  let yuccaPill = "";
+  if (y && y.total > 0) {
+    if (y.offline > 0) {
+      const names = (y.offline_names || []).slice(0, 2).join(", ");
+      const more = y.offline > 2 ? ` +${y.offline - 2}` : "";
+      yuccaPill = `<span class="yucca-pill down">Камеры ${y.online}/${y.total}${names ? ` · ${esc(names)}${more}` : ""}</span>`;
+    } else if (y.stale > 0) {
+      yuccaPill = `<span class="yucca-pill warn">Камеры ${y.online}/${y.total} (stale: ${y.stale})</span>`;
+    } else {
+      yuccaPill = `<span class="yucca-pill ok">Камеры ${y.online}/${y.total}</span>`;
+    }
+  }
   const extra = [
+    yuccaPill,
     topIssue ? `<span class="issue-pill ${topIssue.cls}">${esc(topIssue.text)}</span>` : "",
     h.has_override ? `<span class="badge info">Override</span>` : "",
     h.muted ? `<span class="badge warn">Muted</span>` : "",
@@ -640,7 +654,16 @@ function renderHostsTable(hosts) {
           : h.availability_status === "down"
           ? `<span class="badge down">DOWN</span>`
           : `<span class="badge">UNKNOWN</span>`;
+      const y = h.yucca;
+      const yBadge = (y && y.total > 0)
+        ? (y.offline > 0
+            ? `<span class="yucca-pill down">Камеры ${y.online}/${y.total}</span>`
+            : y.stale > 0
+            ? `<span class="yucca-pill warn">Камеры ${y.online}/${y.total}</span>`
+            : `<span class="yucca-pill ok">Камеры ${y.online}/${y.total}</span>`)
+        : "";
       const extraBadges = [
+        yBadge,
         h.has_override ? `<span class="badge info">Override</span>` : "",
         h.muted ? `<span class="badge warn">Muted</span>` : "",
       ].filter(Boolean).join(" ");
@@ -1448,7 +1471,6 @@ function getCommandEntries(query) {
     { group: "Действия", label: "Заглушить все алерты (Mute)", sub: "Mute", run: () => openMuteModal("all") },
     { group: "Действия", label: "Показать только проблемные хосты", sub: "Filter", run: () => toggleIssuesFilter() },
     { group: "Навигация", label: "Дашборд", sub: "Вкладка", run: () => document.querySelector('.nav-tab[data-tab="dashboard"]')?.click() },
-    { group: "Навигация", label: "Камеры Yucca", sub: "Видеонаблюдение", run: () => document.querySelector('.nav-tab[data-tab="yucca"]')?.click() },
     { group: "Навигация", label: "Настройки → Zabbix", sub: "Раздел", run: () => goToSettingsSubtab("zabbix") },
     { group: "Навигация", label: "Настройки → Telegram", sub: "Раздел", run: () => goToSettingsSubtab("telegram") },
     { group: "Навигация", label: "Настройки → Правила и пороги", sub: "Раздел", run: () => goToSettingsSubtab("rules") },
@@ -1953,8 +1975,66 @@ function renderHostDetail(d) {
       </div>`
     : "";
 
+  let yuccaSectionHtml = "";
+  if (d.yucca && d.yucca.counts && d.yucca.counts.total > 0) {
+    const yc = d.yucca.counts;
+    const yg = d.yucca.globals || {};
+    const ysync = d.yucca.sync || {};
+    const cams = d.yucca.cameras || [];
+    const problemCams = cams.filter((c) => c.status === "OFFLINE" || c.status === "STALE");
+
+    const statusClass = yc.offline > 0 ? "down" : yc.stale > 0 ? "warn" : "ok";
+    const licText = yg.license_expires_iso
+      ? `Лицензия до ${new Date(yg.license_expires_iso).toLocaleDateString("ru-RU")} (${Math.max(0, Math.round(yg.license_days_left ?? 0))} дн.)`
+      : "";
+    const syncWarn = ysync.ok === false
+      ? `<div class="alert-banner error" style="margin-bottom:8px">Ошибка синхронизации Yucca: ${esc(ysync.error || "нет связи с Zabbix")}</div>`
+      : "";
+    const problemsHtml = problemCams.length
+      ? `<div class="yucca-offline-list">
+          ${problemCams.map((c) => `<span class="yucca-pill ${c.status === "OFFLINE" ? "down" : "warn"}">${esc(c.cam_name || `cam-${c.cam_id}`)} (ID ${esc(c.cam_id)}) — ${esc(c.status)}</span>`).join("")}
+        </div>`
+      : `<div class="muted" style="font-size:12.5px;margin-bottom:8px">Все камеры работают штатно.</div>`;
+
+    yuccaSectionHtml = `<div class="hd-section">
+      <div class="yucca-inline-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h4 style="margin:0">Камеры Yucca</h4>
+          <span class="yucca-pill ${statusClass}">${yc.online} / ${yc.total} онлайн</span>
+          ${yc.offline > 0 ? `<span class="yucca-pill down">Офлайн: ${yc.offline}</span>` : ""}
+          ${yc.stale > 0 ? `<span class="yucca-pill warn">STALE: ${yc.stale}</span>` : ""}
+        </div>
+        <span class="muted" style="font-size:12px">${esc(licText)}</span>
+      </div>
+      ${syncWarn}
+      ${problemsHtml}
+      <details class="yucca-details"${problemCams.length > 0 ? " open" : ""}>
+        <summary>Показать все камеры (${cams.length})</summary>
+        <div class="table-wrap" style="margin-top:8px">
+          <table class="data-table">
+            <thead><tr><th>Имя</th><th>ID</th><th>slug</th><th>Статус</th><th>Архив (ч)</th></tr></thead>
+            <tbody>
+              ${cams.map((c) => {
+                const sc = c.status === "ONLINE" ? "ok" : c.status === "OFFLINE" ? "down" : "warn";
+                const ar = c.archive_hours !== null && c.archive_hours !== undefined ? `${Number(c.archive_hours).toFixed(1)}` : "—";
+                return `<tr>
+                  <td><strong>${esc(c.cam_name || `cam-${c.cam_id}`)}</strong></td>
+                  <td><code>${esc(c.cam_id)}</code></td>
+                  <td>${c.cam_slug ? `<code>${esc(c.cam_slug)}</code>` : `<span class="muted">—</span>`}</td>
+                  <td><span class="badge ${sc}">${esc(c.status)}</span></td>
+                  <td>${ar}</td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>`;
+  }
+
   document.getElementById("hdBody").innerHTML = `
     ${kpisHtml}
+    ${yuccaSectionHtml}
     ${chartsHtml}
     <div class="hd-section">
       <h4>Все диски и файловые системы (${disks.length})</h4>
@@ -2292,7 +2372,5 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await loadSettings();
   await loadDashboard();
-  loadYucca(false);
   setInterval(() => loadDashboard(false), 30000);
-  setInterval(() => loadYucca(false), 30000);
 });

@@ -159,6 +159,26 @@ class AlertEngine:
         mutes = db.list_active_mutes()
         active_states = db.get_all_alert_states()
 
+        # Compact Yucca summary attached only to the configured Yucca host (e.g. Dubr-Serv-Video)
+        yucca_summary = None
+        yucca_host_name = str(settings.get("yucca_host") or "Dubr-Serv-Video").strip().lower()
+        if settings.get("yucca_enabled", True):
+            ycams = db.yucca_list_cameras()
+            if ycams:
+                yg = db.yucca_get_meta("globals", {}) or {}
+                off_list = [c for c in ycams if c.get("status") == "OFFLINE"]
+                st_list = [c for c in ycams if c.get("status") == "STALE"]
+                yucca_summary = {
+                    "total": len(ycams),
+                    "online": sum(1 for c in ycams if c.get("status") == "ONLINE"),
+                    "offline": len(off_list),
+                    "stale": len(st_list),
+                    "offline_names": [c.get("cam_name") or f"cam-{c['cam_id']}" for c in off_list],
+                    "stale_names": [c.get("cam_name") or f"cam-{c['cam_id']}" for c in st_list],
+                    "license_expired": yg.get("license_expired"),
+                    "license_days_left": yg.get("license_days_left"),
+                }
+
         hosts_enriched = []
         for h in self.last_snapshot.get("hosts", []):
             hc = dict(h)
@@ -171,6 +191,8 @@ class AlertEngine:
                 m["scope"] == "all" or (m["scope"] == "host" and str(m.get("hostid")) == str(h["hostid"]))
                 for m in mutes
             )
+            if yucca_summary and (h.get("host", "").lower() == yucca_host_name or h.get("name", "").lower() == yucca_host_name):
+                hc["yucca"] = yucca_summary
             hosts_enriched.append(hc)
 
         return {

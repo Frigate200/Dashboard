@@ -135,6 +135,12 @@ async def get_host_details(hostid: str, hours: int = Query(default=24, ge=1, le=
         details = await client.fetch_host_details(hostid=hostid, hours=hours)
         details["override"] = db.get_host_override(hostid)
         details["muted"] = db.is_muted(hostid) is not None
+        yucca_host = str(settings.get("yucca_host") or "Dubr-Serv-Video").strip().lower()
+        if settings.get("yucca_enabled", True) and (
+            details.get("host", "").lower() == yucca_host
+            or details.get("name", "").lower() == yucca_host
+        ):
+            details["yucca"] = yucca.get_status()
         return details
     except ZabbixError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

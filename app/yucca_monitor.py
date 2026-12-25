@@ -654,11 +654,16 @@ def _apply_item_camera_name(cam: Dict[str, Any], item: Dict[str, Any]) -> None:
     if not cam["cam_name"]:
         iname = str(item.get("name") or "").strip()
         if iname and not iname.startswith("yucca.stream.") and "{#" not in iname:
-            # Strip trailing generic suffixes like ": running" or "(running)"
-            cleaned = re.sub(r"\s*[:\-]\s*(running|archive.*|status).*$", "", iname, flags=re.I).strip()
-            if cleaned:
-                cam["cam_name"] = cleaned
+            # Handle prototype "Camera {#CAM_NAME} running [{#CAM_ID}]"
+            m_proto = re.match(r"^Camera\s+(.+?)\s+(?:running|archive_depth)\s*\[", iname, flags=re.I)
+            if m_proto:
+                cam["cam_name"] = m_proto.group(1).strip()
                 cam["name_source"] = "lld"
+            else:
+                cleaned = re.sub(r"\s*[:\-]\s*(running|archive.*|status).*$", "", iname, flags=re.I).strip()
+                if cleaned:
+                    cam["cam_name"] = cleaned
+                    cam["name_source"] = "lld"
 
 
 def _fmt_cam_down(host: str, cam: Dict[str, Any], ts_str: str, reminder: bool = False) -> str:

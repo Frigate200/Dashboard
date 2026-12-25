@@ -62,7 +62,7 @@ def get_env_defaults() -> dict:
         "yucca_host": (os.getenv("YUCCA_HOST") or os.getenv("ZABBIX_HOST") or "Dubr-Serv-Video").strip(),
         "yucca_poll_seconds": _int_env("YUCCA_POLL_SECONDS", 30, min_val=15, max_val=300),
         "yucca_down_polls": _int_env("DOWN_POLLS", 2, min_val=1, max_val=20),
-        "yucca_stale_seconds": _int_env("STALE_SECONDS", 180, min_val=30, max_val=3600),
+        "yucca_stale_seconds": _int_env("STALE_SECONDS", 360, min_val=30, max_val=3600),
         "yucca_burst_threshold": _int_env("BURST_THRESHOLD", 5, min_val=2, max_val=100),
         "yucca_reminder_minutes": _int_env("YUCCA_REMINDER_MINUTES", 60, min_val=5, max_val=1440),
         "yucca_archive_low_hours": _float_env("YUCCA_ARCHIVE_LOW_HOURS", 0.0),
