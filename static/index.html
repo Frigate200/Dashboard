@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zabbix Monitor — Панель мониторинга</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225" />
 </head>
 <body>
 <div class="app-shell">
@@ -85,7 +85,7 @@
   </header>
 
   <main class="container">
-    <div id="toastContainer" class="toast-container"></div>
+    <div id="toastContainer" class="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <!-- ==================== DASHBOARD TAB ==================== -->
     <section id="tab-dashboard" class="tab-panel active">
@@ -166,17 +166,17 @@
             <span class="card-hint">Нажмите на машину для графиков и всех дисков</span>
           </div>
           <div class="host-toolbar">
-            <div class="filter-pills" id="hostFilterPills" role="tablist" aria-label="Фильтр хостов">
-              <button type="button" class="filter-pill active" data-filter="all">Все</button>
-              <button type="button" class="filter-pill" data-filter="up">Онлайн</button>
-              <button type="button" class="filter-pill" data-filter="down">Офлайн</button>
-              <button type="button" class="filter-pill" data-filter="alert">С нагрузкой</button>
+            <div class="filter-pills" id="hostFilterPills" role="group" aria-label="Фильтр хостов">
+              <button type="button" class="filter-pill active" data-filter="all" aria-pressed="true">Все</button>
+              <button type="button" class="filter-pill" data-filter="up" aria-pressed="false">Онлайн</button>
+              <button type="button" class="filter-pill" data-filter="down" aria-pressed="false">Офлайн</button>
+              <button type="button" class="filter-pill" data-filter="alert" aria-pressed="false">С нагрузкой</button>
             </div>
-            <div class="view-toggle" id="hostViewToggle" role="tablist" aria-label="Вид списка">
-              <button type="button" class="view-btn active" data-view="cards" title="Карточки">
+            <div class="view-toggle" id="hostViewToggle" role="group" aria-label="Вид списка">
+              <button type="button" class="view-btn active" data-view="cards" title="Карточки" aria-pressed="true">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
               </button>
-              <button type="button" class="view-btn" data-view="table" title="Таблица">
+              <button type="button" class="view-btn" data-view="table" title="Таблица" aria-pressed="false">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
               </button>
             </div>
@@ -602,14 +602,12 @@
 </div>
 
   <!-- ==================== HOST OVERRIDE MODAL ==================== -->
-  <div id="overrideModal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" data-close="overrideModal"></div>
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <h3>Переопределение алертов: <span id="ovHostTitle"></span></h3>
-        <button type="button" class="btn-icon" data-close="overrideModal" aria-label="Закрыть">&times;</button>
-      </div>
-      <form id="overrideForm" class="form-grid">
+  <dialog id="overrideModal" class="modal-dialog" closedby="any" aria-labelledby="overrideModalHeading">
+    <div class="modal-header">
+      <h2 id="overrideModalHeading">Переопределение алертов: <span id="ovHostTitle"></span></h2>
+      <button type="button" class="btn-icon" data-close="overrideModal" aria-label="Закрыть">&times;</button>
+    </div>
+    <form id="overrideForm" class="form-grid">
         <input type="hidden" id="ov_hostid" />
         <input type="hidden" id="ov_host_name" />
         <label class="field checkbox-field span-2">
@@ -672,18 +670,15 @@
           <button type="submit" class="btn btn-primary">Сохранить</button>
         </div>
       </form>
-    </div>
-  </div>
+  </dialog>
 
   <!-- ==================== CUSTOM ALERT RULE MODAL ==================== -->
-  <div id="customRuleModal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" data-close="customRuleModal"></div>
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <h3 id="customRuleModalTitle">Новое правило алерта</h3>
-        <button type="button" class="btn-icon" data-close="customRuleModal" aria-label="Закрыть">&times;</button>
-      </div>
-      <form id="customRuleForm" class="form-grid">
+  <dialog id="customRuleModal" class="modal-dialog" closedby="any" aria-labelledby="customRuleModalTitle">
+    <div class="modal-header">
+      <h2 id="customRuleModalTitle">Новое правило алерта</h2>
+      <button type="button" class="btn-icon" data-close="customRuleModal" aria-label="Закрыть">&times;</button>
+    </div>
+    <form id="customRuleForm" class="form-grid">
         <input type="hidden" id="cr_id" />
         <label class="field span-2">
           <span>Название правила</span>
@@ -744,45 +739,39 @@
           <button type="submit" class="btn btn-primary">Сохранить</button>
         </div>
       </form>
-    </div>
-  </div>
+  </dialog>
 
   <!-- ==================== HOST DETAIL MODAL ==================== -->
-  <div id="hostDetailModal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" data-close="hostDetailModal"></div>
-    <div class="modal-dialog modal-xl">
-      <div class="modal-header hd-modal-header">
-        <div class="hd-title-block">
-          <h3 id="hdTitle">Загрузка...</h3>
-          <div class="hd-subtitle" id="hdSubtitle"></div>
-        </div>
-        <div class="hd-header-actions">
-          <div class="range-group" id="hdRangeGroup">
-            <button type="button" class="btn btn-secondary btn-sm" data-hours="1">1ч</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-hours="6">6ч</button>
-            <button type="button" class="btn btn-secondary btn-sm active" data-hours="24">24ч</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-hours="168">7д</button>
-          </div>
-          <button type="button" class="btn btn-secondary btn-sm" id="hdOverrideBtn">Пороги</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="hdMuteBtn">Mute</button>
-          <button type="button" class="btn-icon" data-close="hostDetailModal" aria-label="Закрыть">&times;</button>
-        </div>
+  <dialog id="hostDetailModal" class="modal-dialog modal-xl" closedby="any" aria-labelledby="hdTitle">
+    <div class="modal-header hd-modal-header">
+      <div class="hd-title-block">
+        <h2 id="hdTitle">Загрузка...</h2>
+        <div class="hd-subtitle" id="hdSubtitle"></div>
       </div>
-      <div id="hdBody" class="hd-body">
-        <div class="empty-cell">Загрузка показателей...</div>
+      <div class="hd-header-actions">
+        <div class="range-group" id="hdRangeGroup">
+          <button type="button" class="btn btn-secondary btn-sm" data-hours="1">1ч</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-hours="6">6ч</button>
+          <button type="button" class="btn btn-secondary btn-sm active" data-hours="24">24ч</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-hours="168">7д</button>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="hdOverrideBtn">Пороги</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="hdMuteBtn">Mute</button>
+        <button type="button" class="btn-icon" data-close="hostDetailModal" aria-label="Закрыть">&times;</button>
       </div>
     </div>
-  </div>
+    <div id="hdBody" class="hd-body">
+      <div class="empty-cell">Загрузка показателей...</div>
+    </div>
+  </dialog>
 
   <!-- ==================== MUTE MODAL ==================== -->
-  <div id="muteModal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" data-close="muteModal"></div>
-    <div class="modal-dialog modal-sm">
-      <div class="modal-header">
-        <h3 id="muteModalTitle">Заглушить алерты</h3>
-        <button type="button" class="btn-icon" data-close="muteModal" aria-label="Закрыть">&times;</button>
-      </div>
-      <form id="muteForm" class="form-grid single-col">
+  <dialog id="muteModal" class="modal-dialog modal-sm" closedby="any" aria-labelledby="muteModalTitle">
+    <div class="modal-header">
+      <h2 id="muteModalTitle">Заглушить алерты</h2>
+      <button type="button" class="btn-icon" data-close="muteModal" aria-label="Закрыть">&times;</button>
+    </div>
+    <form id="muteForm" class="form-grid single-col">
         <input type="hidden" id="mute_scope" value="all" />
         <input type="hidden" id="mute_hostid" />
         <input type="hidden" id="mute_host_name" />
@@ -805,9 +794,8 @@
           <button type="submit" class="btn btn-primary">Заглушить</button>
         </div>
       </form>
-    </div>
-  </div>
+  </dialog>
 
-  <script src="/static/app.js?v=20261223"></script>
+  <script src="/static/app.js?v=20261225"></script>
 </body>
 </html>

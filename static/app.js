@@ -90,6 +90,83 @@ async function toggleThemeQuick() {
   }
 }
 
+function openDialog(id) {
+  const dlg = document.getElementById(id);
+  if (!dlg) return;
+  if (typeof dlg.showModal === "function") {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute("open", "");
+  }
+}
+
+function closeDialog(id) {
+  const dlg = document.getElementById(id);
+  if (!dlg) return;
+  if (typeof dlg.close === "function") {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute("open");
+  }
+}
+
+function setupDialogLightDismissFallback() {
+  if ("closedBy" in HTMLDialogElement.prototype) return;
+  const outside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (e) => {
+      pressedOutside = outside(e, dialog);
+    });
+    dialog.addEventListener("pointerup", (e) => {
+      if (pressedOutside && outside(e, dialog) && dialog.open) dialog.close();
+    });
+  }
+}
+
+function setupDelegatedActions() {
+  const handleAction = (el, e) => {
+    const action = el.dataset.action;
+    if (action === "open-host") {
+      openHostDetail(el.dataset.hostid);
+    } else if (action === "open-override") {
+      e.stopPropagation();
+      openOverrideModal(el.dataset.hostid, el.dataset.name || "");
+    } else if (action === "open-mute-host") {
+      e.stopPropagation();
+      openMuteModal("host", el.dataset.hostid, el.dataset.name || "");
+    } else if (action === "remove-mute") {
+      removeMute(Number(el.dataset.muteId));
+    } else if (action === "fill-chat") {
+      fillChat(el.dataset.chatId || "", el.dataset.threadId || "");
+    } else if (action === "edit-rule") {
+      openCustomRuleModal(Number(el.dataset.ruleId));
+    } else if (action === "toggle-disk") {
+      toggleDiskChart(el.dataset.rowId, el);
+    }
+  };
+
+  document.addEventListener("click", (e) => {
+    const actionEl = e.target.closest("[data-action]");
+    if (!actionEl) return;
+    // Ignore clicks on inner action buttons inside clickable host cards/rows
+    handleAction(actionEl, e);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const target = e.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (!target.matches("[data-action][tabindex='0']")) return;
+    if (target.tagName === "BUTTON" || target.tagName === "A") return;
+    e.preventDefault();
+    handleAction(target, e);
+  });
+}
+
 // ---------- Navigation ----------
 
 function setupNavigation() {
@@ -133,25 +210,24 @@ function setupNavigation() {
 
   document.querySelectorAll("[data-close]").forEach((el) => {
     el.addEventListener("click", () => {
-      document.getElementById(el.dataset.close).classList.add("hidden");
+      closeDialog(el.dataset.close);
     });
   });
 
   document.querySelectorAll("#hostFilterPills .filter-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.hostFilter = btn.dataset.filter || "all";
-      document.querySelectorAll("#hostFilterPills .filter-pill").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll("#hostFilterPills .filter-pill").forEach((b) => {
+        const isActive = b === btn;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-pressed", String(isActive));
+      });
       if (state.dashboard) renderHostsTable(state.dashboard.hosts || []);
     });
   });
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    const openModals = Array.from(document.querySelectorAll(".modal:not(.hidden)"));
-    if (openModals.length) {
-      openModals[openModals.length - 1].classList.add("hidden");
-    }
-  });
+  setupDialogLightDismissFallback();
+  setupDelegatedActions();
 }
 
 // ---------- Dashboard ----------
@@ -211,7 +287,7 @@ function renderDashboard(data) {
         const reason = m.reason ? ` (${esc(m.reason)})` : "";
         return `<div class="mute-item">
           <span><strong>Mute активен:</strong> ${who} — ${until}${reason}</span>
-          <button class="btn btn-secondary btn-sm" onclick="removeMute(${m.id})">Снять mute</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="remove-mute" data-mute-id="${m.id}">Снять mute</button>
         </div>`;
       })
       .join("");
@@ -313,7 +389,7 @@ function hostCardHtml(h, s) {
     h.has_override ? `<span class="badge info">Override</span>` : "",
     h.muted ? `<span class="badge warn">Muted</span>` : "",
   ].filter(Boolean).join(" ");
-  return `<div class="host-card host-${st}" onclick="openHostDetail('${esc(h.hostid)}')">
+  return `<div class="host-card host-${st}" role="button" tabindex="0" data-action="open-host" data-hostid="${esc(h.hostid)}">
     <div class="host-card-head">
       <div class="host-card-title">
         <strong>${esc(h.name)}</strong>
@@ -328,9 +404,9 @@ function hostCardHtml(h, s) {
       ${ringGauge(h.max_disk_pct, ov.disk_warn ?? s.disk_warn ?? 85, ov.disk_crit ?? s.disk_crit ?? 95, "Диск")}
     </div>
     <div class="spark-wrap">${sparkSvg(h.spark_cpu, h.spark_ram)}<div class="spark-legend"><span class="dot-cpu"></span>CPU <span class="dot-ram"></span>RAM</div></div>
-    <div class="host-card-actions" onclick="event.stopPropagation()">
-      <button class="btn btn-secondary btn-sm" onclick="openOverrideModal('${esc(h.hostid)}', '${esc(h.name)}')">Пороги</button>
-      <button class="btn btn-secondary btn-sm" onclick="openMuteModal('host', '${esc(h.hostid)}', '${esc(h.name)}')">Mute</button>
+    <div class="host-card-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-override" data-hostid="${esc(h.hostid)}" data-name="${esc(h.name)}">Пороги</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-mute-host" data-hostid="${esc(h.hostid)}" data-name="${esc(h.name)}">Mute</button>
     </div>
   </div>`;
 }
@@ -354,7 +430,11 @@ function renderHostsTable(hosts) {
   const isCards = state.hostView === "cards";
   grid.classList.toggle("hidden", !isCards);
   tableWrap.classList.toggle("hidden", isCards);
-  document.querySelectorAll("#hostViewToggle .view-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === state.hostView));
+  document.querySelectorAll("#hostViewToggle .view-btn").forEach((b) => {
+    const isActive = b.dataset.view === state.hostView;
+    b.classList.toggle("active", isActive);
+    b.setAttribute("aria-pressed", String(isActive));
+  });
 
   if (isCards) {
     grid.innerHTML = filtered.length
@@ -382,7 +462,7 @@ function renderHostsTable(hosts) {
         h.muted ? `<span class="badge warn">Muted</span>` : "",
       ].filter(Boolean).join(" ");
 
-      return `<tr class="host-row-clickable" onclick="openHostDetail('${esc(h.hostid)}')">
+      return `<tr class="host-row-clickable" tabindex="0" data-action="open-host" data-hostid="${esc(h.hostid)}">
         <td>${statusBadge}</td>
         <td>
           <span class="host-name-cell">
@@ -395,10 +475,10 @@ function renderHostsTable(hosts) {
         <td>${meterHtml(h.cpu_pct, ov.cpu_warn ?? s.cpu_warn ?? 80, ov.cpu_crit ?? s.cpu_crit ?? 95)}</td>
         <td>${meterHtml(h.ram_pct, ov.ram_warn ?? s.ram_warn ?? 85, ov.ram_crit ?? s.ram_crit ?? 95)}</td>
         <td>${meterHtml(h.max_disk_pct, ov.disk_warn ?? s.disk_warn ?? 85, ov.disk_crit ?? s.disk_crit ?? 95)}</td>
-        <td class="col-actions" onclick="event.stopPropagation()">
+        <td class="col-actions">
           <span class="row-actions">
-            <button class="btn btn-secondary btn-sm" onclick="openOverrideModal('${esc(h.hostid)}', '${esc(h.name)}')">Пороги</button>
-            <button class="btn btn-secondary btn-sm" onclick="openMuteModal('host', '${esc(h.hostid)}', '${esc(h.name)}')">Mute</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-override" data-hostid="${esc(h.hostid)}" data-name="${esc(h.name)}">Пороги</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-mute-host" data-hostid="${esc(h.hostid)}" data-name="${esc(h.name)}">Mute</button>
           </span>
         </td>
       </tr>`;
@@ -591,7 +671,7 @@ function setupForms() {
           .map(
             (c) => `<div class="chat-item">
               <span>${esc(c.title)} <small class="muted">(${esc(c.type)})</small> — <code>${esc(c.chat_id)}</code>${c.thread_id ? ` / thread: <code>${esc(c.thread_id)}</code>` : ""}</span>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="fillChat('${esc(c.chat_id)}', '${esc(c.thread_id || "")}')">Подставить</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="fill-chat" data-chat-id="${esc(c.chat_id)}" data-thread-id="${esc(c.thread_id || "")}">Подставить</button>
             </div>`
           )
           .join("");
@@ -693,7 +773,7 @@ function setupForms() {
         method: "PUT",
         body: JSON.stringify(payload),
       });
-      document.getElementById("overrideModal").classList.add("hidden");
+      closeDialog("overrideModal");
       toast("Переопределение сохранено", "ok");
       loadOverrides();
       loadDashboard();
@@ -706,7 +786,7 @@ function setupForms() {
     const hostid = document.getElementById("ov_hostid").value;
     try {
       await api(`/api/hosts/${encodeURIComponent(hostid)}/alert-override`, { method: "DELETE" });
-      document.getElementById("overrideModal").classList.add("hidden");
+      closeDialog("overrideModal");
       toast("Переопределение удалено", "ok");
       loadOverrides();
       loadDashboard();
@@ -750,7 +830,7 @@ function setupForms() {
         });
         toast("Правило создано", "ok");
       }
-      document.getElementById("customRuleModal").classList.add("hidden");
+      closeDialog("customRuleModal");
       loadCustomRules();
     } catch (err) {
       toast(`Ошибка: ${err.message}`, "error");
@@ -762,7 +842,7 @@ function setupForms() {
     if (!id) return;
     try {
       await api(`/api/alerts/rules/${encodeURIComponent(id)}`, { method: "DELETE" });
-      document.getElementById("customRuleModal").classList.add("hidden");
+      closeDialog("customRuleModal");
       toast("Правило удалено", "ok");
       loadCustomRules();
     } catch (err) {
@@ -785,7 +865,7 @@ function setupForms() {
           reason: document.getElementById("mute_reason").value,
         }),
       });
-      document.getElementById("muteModal").classList.add("hidden");
+      closeDialog("muteModal");
       toast("Mute активирован", "ok");
       loadDashboard();
     } catch (err) {
@@ -819,7 +899,7 @@ window.openOverrideModal = async function (hostid, hostName) {
       ov.trigger_min_severity === null || ov.trigger_min_severity === undefined ? "" : String(ov.trigger_min_severity);
     document.getElementById("ov_note").value = ov.note || "";
     document.getElementById("deleteOverrideBtn").classList.toggle("hidden", !ov.exists);
-    document.getElementById("overrideModal").classList.remove("hidden");
+    openDialog("overrideModal");
   } catch (err) {
     toast(`Ошибка загрузки переопределения: ${err.message}`, "error");
   }
@@ -832,7 +912,7 @@ window.openMuteModal = function (scope, hostid = "", hostName = "") {
   document.getElementById("mute_reason").value = "";
   document.getElementById("muteModalTitle").textContent =
     scope === "all" ? "Заглушить ВСЕ алерты" : `Заглушить хост: ${hostName || hostid}`;
-  document.getElementById("muteModal").classList.remove("hidden");
+  openDialog("muteModal");
 };
 
 window.removeMute = async function (muteId) {
@@ -865,7 +945,7 @@ async function loadOverrides() {
           <td>${fmtPair(o.disk_warn, o.disk_crit)}</td>
           <td>${esc(o.note || "—")}</td>
           <td class="col-actions">
-            <button class="btn btn-secondary btn-sm" onclick="openOverrideModal('${esc(o.hostid)}', '${esc(o.host_name || o.hostid)}')">Изменить</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-override" data-hostid="${esc(o.hostid)}" data-name="${esc(o.host_name || o.hostid)}">Изменить</button>
           </td>
         </tr>`
       )
@@ -903,7 +983,7 @@ async function loadCustomRules() {
           <td><span class="badge ${r.severity === "critical" ? "crit" : "warn"}">${esc(r.severity)}</span></td>
           <td class="muted">${esc(r.message_template || "—")}</td>
           <td class="col-actions">
-            <button class="btn btn-secondary btn-sm" onclick="openCustomRuleModal(${r.id})">Изменить</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="edit-rule" data-rule-id="${r.id}">Изменить</button>
           </td>
         </tr>`
       )
@@ -948,7 +1028,7 @@ window.openCustomRuleModal = function (ruleId = null) {
   hostSelect.value = rule ? (rule.hostid || "") : "";
   document.getElementById("deleteCustomRuleBtn").classList.toggle("hidden", !rule);
   toggleRuleMountField();
-  document.getElementById("customRuleModal").classList.remove("hidden");
+  openDialog("customRuleModal");
 };
 
 async function loadHistory() {
@@ -1188,8 +1268,7 @@ window.openHostDetail = async function (hostid, hours = null) {
   if (hours !== null) state.activeHostHours = hours;
   state.activeHostDetail = hostid;
 
-  const modal = document.getElementById("hostDetailModal");
-  modal.classList.remove("hidden");
+  openDialog("hostDetailModal");
   document.getElementById("hdBody").innerHTML = `<div class="empty-cell">Загрузка показателей...</div>`;
 
   document.querySelectorAll("#hdRangeGroup button").forEach((btn) => {
@@ -1322,7 +1401,7 @@ function renderHostDetail(d) {
             const hasPts = pts.length > 0;
             const color = diskSpaceColors[idx % diskSpaceColors.length];
             const rowId = `disk-chart-row-${idx}`;
-            const mainRow = `<tr class="${hasPts ? "disk-row-clickable" : ""}" ${hasPts ? `onclick="toggleDiskChart('${rowId}', this)" title="Нажмите, чтобы показать/скрыть график заполненности"` : ""}>
+            const mainRow = `<tr class="${hasPts ? "disk-row-clickable" : ""}" ${hasPts ? `tabindex="0" data-action="toggle-disk" data-row-id="${rowId}" title="Нажмите, чтобы показать/скрыть график заполненности"` : ""}>
               <td>
                 <span class="host-name-cell">
                   <code>${esc(dk.mount)}</code>
