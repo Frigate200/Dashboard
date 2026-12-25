@@ -8,7 +8,18 @@ const state = {
   hostFilter: "all",
   hostView: localStorage.getItem("hostView") === "table" ? "table" : "cards",
   chartSeq: 0,
+  chartRegistry: {},
+  cmdItems: [],
+  cmdIndex: 0,
 };
+
+function withViewTransition(fn) {
+  if (typeof document.startViewTransition === "function") {
+    document.startViewTransition(fn);
+  } else {
+    fn();
+  }
+}
 
 const SEV_NAMES = {
   0: "Не классифицировано",
@@ -173,10 +184,12 @@ function setupNavigation() {
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.tab;
-      document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b === btn));
-      const titleEl = document.getElementById("pageTitle");
-      if (titleEl) titleEl.textContent = btn.querySelector("span")?.textContent || "";
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+      withViewTransition(() => {
+        document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b === btn));
+        const titleEl = document.getElementById("pageTitle");
+        if (titleEl) titleEl.textContent = btn.querySelector("span")?.textContent || "";
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+      });
       if (tab === "settings") {
         loadSettings();
         loadOverrides();
@@ -228,6 +241,8 @@ function setupNavigation() {
 
   setupDialogLightDismissFallback();
   setupDelegatedActions();
+  setupChartTooltips();
+  setupCommandPalette();
 }
 
 // ---------- Dashboard ----------
@@ -309,16 +324,121 @@ function renderDashboard(data) {
     if (!hosts.length) {
       availMeta.textContent = "Нет хостов";
     } else if (downCount === 0 && upCount === hosts.length) {
-      availMeta.textContent = "100% — все онлайн";
+      availMeta.textContent = "100% доступность — все хосты онлайн";
     } else {
       const pct = Math.round((upCount / hosts.length) * 100);
-      availMeta.textContent = `${pct}% доступность`;
+      availMeta.textContent = `${pct}% доступность · ${downCount} офлайн`;
     }
   }
 
+  renderStatusHero(data, hosts, state.settings || {});
+  renderSpotlight(hosts, state.settings || {});
   renderOverview(data.overview || []);
   renderHostsTable(hosts);
   renderTriggersTable(data.triggers || []);
+}
+
+function renderStatusHero(data, hosts, s) {
+  const hero = document.getElementById("statusHero");
+  const title = document.getElementById("heroTitle");
+  const strip = document.getElementById("healthStrip");
+  if (!hero || !title || !strip) return;
+
+  const downHosts = hosts.filter((h) => h.availability_status === "down");
+  const warnHosts = hosts.filter((h) => h.availability_status !== "down" && hostMatchesFilter(h, s, "alert"));
+  const activeAlerts = (data.active_alerts || []).length;
+
+  hero.classList.remove("status-ok", "status-warn", "status-crit");
+  if (!hosts.length) {
+    hero.classList.add("status-warn");
+    title.textContent = data.configured ? "Ожидание данных от Zabbix…" : "Zabbix не настроен";
+  } else if (downHosts.length > 0) {
+    hero.classList.add("status-crit");
+    title.textContent = `Недоступно хостов: ${downHosts.length}`;
+  } else if (warnHosts.length > 0 || activeAlerts > 0) {
+    hero.classList.add("status-warn");
+    title.textContent = warnHosts.length > 0
+      ? `Повышенная нагрузка на ${warnHosts.length} хост.`
+      : `Активных алертов: ${activeAlerts}`;
+  } else {
+    hero.classList.add("status-ok");
+    title.textContent = "Все системы работают штатно";
+  }
+
+  strip.innerHTML = hosts
+    .map((h) => {
+      const isDown = h.availability_status === "down";
+      const isWarn = !isDown && hostMatchesFilter(h, s, "alert");
+      const cls = isDown ? "seg-down" : isWarn ? "seg-warn" : "seg-up";
+      const tip = `${h.name}: ${isDown ? "DOWN" : isWarn ? "Повышенная нагрузка" : "UP"}`;
+      return `<button type="button" class="health-seg ${cls}" data-action="open-host" data-hostid="${esc(h.hostid)}" title="${esc(tip)}" aria-label="${esc(tip)}"></button>`;
+    })
+    .join("");
+
+  const issuesBtn = document.getElementById("heroIssuesBtn");
+  if (issuesBtn) {
+    const isFiltered = state.hostFilter === "alert";
+    issuesBtn.textContent = isFiltered ? "Показать все" : "Только проблемы";
+  }
+}
+
+function renderSpotlight(hosts, s) {
+  const el = document.getElementById("spotlightGrid");
+  if (!el) return;
+  if (!hosts.length) {
+    el.innerHTML = "";
+    return;
+  }
+
+  const rowHtml = (hostid, name, val, cls) =>
+    `<button type="button" class="spotlight-row" data-action="open-host" data-hostid="${esc(hostid)}">
+      <span class="spotlight-name">${esc(name)}</span>
+      <span class="spotlight-val ${cls}">${esc(val)}</span>
+    </button>`;
+
+  const topCpu = [...hosts]
+    .filter((h) => h.cpu_pct !== null && h.cpu_pct !== undefined)
+    .sort((a, b) => b.cpu_pct - a.cpu_pct)
+    .slice(0, 3);
+  const topRam = [...hosts]
+    .filter((h) => h.ram_pct !== null && h.ram_pct !== undefined)
+    .sort((a, b) => b.ram_pct - a.ram_pct)
+    .slice(0, 3);
+
+  const allDisks = [];
+  for (const h of hosts) {
+    for (const d of (h.disks || [])) {
+      if (d.used_pct !== null && d.used_pct !== undefined) {
+        allDisks.push({ hostid: h.hostid, host: h.name, mount: d.mount, pct: d.used_pct, free: d.free_bytes });
+      }
+    }
+  }
+  const topDisks = allDisks.sort((a, b) => b.pct - a.pct).slice(0, 3);
+
+  const sevCls = (v, w, c) => (v >= c ? "text-crit" : v >= w ? "text-warn" : "text-ok");
+
+  el.innerHTML = `
+    <div class="spotlight-card">
+      <div class="spotlight-head"><span>Топ CPU</span><span>сейчас</span></div>
+      <div class="spotlight-list">
+        ${topCpu.length ? topCpu.map((h) => rowHtml(h.hostid, h.name, `${h.cpu_pct.toFixed(1)}%`, sevCls(h.cpu_pct, s.cpu_warn ?? 80, s.cpu_crit ?? 95))).join("") : `<span class="muted">—</span>`}
+      </div>
+    </div>
+    <div class="spotlight-card">
+      <div class="spotlight-head"><span>Топ RAM</span><span>сейчас</span></div>
+      <div class="spotlight-list">
+        ${topRam.length ? topRam.map((h) => rowHtml(h.hostid, h.name, `${h.ram_pct.toFixed(1)}%`, sevCls(h.ram_pct, s.ram_warn ?? 85, s.ram_crit ?? 95))).join("") : `<span class="muted">—</span>`}
+      </div>
+    </div>
+    <div class="spotlight-card">
+      <div class="spotlight-head"><span>Самые заполненные диски</span><span>% / своб.</span></div>
+      <div class="spotlight-list">
+        ${topDisks.length ? topDisks.map((d) => {
+          const freeTxt = d.free !== null && d.free !== undefined ? ` · ${fmtBytes(d.free)}` : "";
+          return rowHtml(d.hostid, `${d.host} (${d.mount})`, `${d.pct.toFixed(1)}%${freeTxt}`, sevCls(d.pct, s.disk_warn ?? 85, s.disk_crit ?? 95));
+        }).join("") : `<span class="muted">—</span>`}
+      </div>
+    </div>`;
 }
 
 function renderOverview(items) {
@@ -331,8 +451,50 @@ function renderOverview(items) {
     chartCardHtml("Среднее использование RAM по всем хостам", ram, "%", "#10b981", true);
 }
 
-function hostMatchesFilter(h, s) {
-  const f = state.hostFilter || "all";
+function osIconSvg(osType) {
+  if (osType === "windows") {
+    return `<span class="os-icon os-windows" title="Windows"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M2 5.5l8-1.1v7.1H2V5.5zm9-1.2L22 2.8v8.7H11V4.3zM2 12.5h8v7.1l-8-1.1v-6zm9 0h11v8.7l-11-1.5v-7.2z"/></svg></span>`;
+  }
+  if (osType === "router") {
+    return `<span class="os-icon os-router" title="Маршрутизатор / MikroTik"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 17.5h.01M10 17.5h.01M12 14V8M8 5a5.5 5.5 0 0 1 8 0M5 2.5a9.5 9.5 0 0 1 14 0"/></svg></span>`;
+  }
+  if (osType === "linux") {
+    return `<span class="os-icon os-linux" title="Linux"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>`;
+  }
+  return `<span class="os-icon" title="Сервер"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg></span>`;
+}
+
+function getTopHostIssue(h, s) {
+  const ov = h.override || {};
+  if (h.availability_status === "down") {
+    return { text: "Агент недоступен", cls: "crit" };
+  }
+  const issues = [];
+  const cpuW = ov.cpu_warn ?? s.cpu_warn ?? 80;
+  const cpuC = ov.cpu_crit ?? s.cpu_crit ?? 95;
+  const ramW = ov.ram_warn ?? s.ram_warn ?? 85;
+  const ramC = ov.ram_crit ?? s.ram_crit ?? 95;
+  const diskW = ov.disk_warn ?? s.disk_warn ?? 85;
+  const diskC = ov.disk_crit ?? s.disk_crit ?? 95;
+
+  if (h.cpu_pct !== null && h.cpu_pct >= cpuW) {
+    issues.push({ score: h.cpu_pct + (h.cpu_pct >= cpuC ? 20 : 0), text: `CPU ${h.cpu_pct.toFixed(0)}%`, cls: h.cpu_pct >= cpuC ? "crit" : "warn" });
+  }
+  if (h.ram_pct !== null && h.ram_pct >= ramW) {
+    issues.push({ score: h.ram_pct + (h.ram_pct >= ramC ? 20 : 0), text: `RAM ${h.ram_pct.toFixed(0)}%`, cls: h.ram_pct >= ramC ? "crit" : "warn" });
+  }
+  for (const d of (h.disks || [])) {
+    if (d.used_pct !== null && d.used_pct >= diskW) {
+      issues.push({ score: d.used_pct + (d.used_pct >= diskC ? 20 : 0), text: `${d.mount} ${d.used_pct.toFixed(0)}%`, cls: d.used_pct >= diskC ? "crit" : "warn" });
+    }
+  }
+  if (!issues.length) return null;
+  issues.sort((a, b) => b.score - a.score);
+  return issues[0];
+}
+
+function hostMatchesFilter(h, s, forcedFilter = null) {
+  const f = forcedFilter || state.hostFilter || "all";
   if (f === "all") return true;
   if (f === "up") return h.availability_status === "up";
   if (f === "down") return h.availability_status === "down";
@@ -385,15 +547,24 @@ function hostCardHtml(h, s) {
   const ov = h.override || {};
   const st = h.availability_status;
   const badge = st === "up" ? `<span class="badge ok">UP</span>` : st === "down" ? `<span class="badge down">DOWN</span>` : `<span class="badge">UNKNOWN</span>`;
+  const topIssue = getTopHostIssue(h, s);
+  const uptimeText = h.uptime_sec ? `up ${fmtUptime(h.uptime_sec)}` : "";
   const extra = [
+    topIssue ? `<span class="issue-pill ${topIssue.cls}">${esc(topIssue.text)}</span>` : "",
     h.has_override ? `<span class="badge info">Override</span>` : "",
     h.muted ? `<span class="badge warn">Muted</span>` : "",
   ].filter(Boolean).join(" ");
   return `<div class="host-card host-${st}" role="button" tabindex="0" data-action="open-host" data-hostid="${esc(h.hostid)}">
     <div class="host-card-head">
-      <div class="host-card-title">
-        <strong>${esc(h.name)}</strong>
-        <code>${esc(h.ip || "—")}</code>
+      <div class="host-card-id-row">
+        ${osIconSvg(h.os_type)}
+        <div class="host-card-title">
+          <strong>${esc(h.name)}</strong>
+          <div class="host-card-meta">
+            <code>${esc(h.ip || "—")}</code>
+            ${uptimeText ? `<span class="uptime-chip">${esc(uptimeText)}</span>` : ""}
+          </div>
+        </div>
       </div>
       ${badge}
     </div>
@@ -1099,7 +1270,7 @@ function fmtUptime(sec) {
   return `${m}м`;
 }
 
-function buildLineChartSvg(points, unit, color, forceMax100 = false) {
+function buildLineChartSvg(points, unit, color, forceMax100 = false, chartId = "", thresholds = null) {
   if (!points || points.length < 2) {
     return `<div class="chart-empty">Недостаточно данных за выбранный период</div>`;
   }
@@ -1140,33 +1311,55 @@ function buildLineChartSvg(points, unit, color, forceMax100 = false) {
   const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
   const fmtAxis = (val) => (yMax <= 10 ? val.toFixed(1) : val.toFixed(0));
 
+  let thresholdLines = "";
+  if (thresholds) {
+    if (thresholds.warn !== undefined && thresholds.warn > yMin && thresholds.warn < yMax) {
+      const wy = yOf(thresholds.warn).toFixed(1);
+      thresholdLines += `<line x1="${padL}" y1="${wy}" x2="${w - padR}" y2="${wy}" stroke="#f59e0b" stroke-opacity="0.55" stroke-dasharray="4 4" stroke-width="1"/>`;
+    }
+    if (thresholds.crit !== undefined && thresholds.crit > yMin && thresholds.crit <= yMax) {
+      const cy = yOf(thresholds.crit).toFixed(1);
+      thresholdLines += `<line x1="${padL}" y1="${cy}" x2="${w - padR}" y2="${cy}" stroke="#f43f5e" stroke-opacity="0.6" stroke-dasharray="4 4" stroke-width="1"/>`;
+    }
+  }
+
+  if (chartId) {
+    state.chartRegistry[chartId] = { type: "single", points, unit, color, padL, padR, w };
+  }
+
   return `
-    <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
-      <defs>
-        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="${color}" stop-opacity="0.32"/>
-          <stop offset="100%" stop-color="${color}" stop-opacity="0.0"/>
-        </linearGradient>
-      </defs>
-      <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
-      <line x1="${padL}" y1="${midY}" x2="${w - padR}" y2="${midY}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
-      <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="var(--border-strong)" stroke-width="1"/>
-      <path d="${areaPath}" fill="url(#${gradId})"/>
-      <polyline points="${linePoints}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
-      <circle cx="${lx}" cy="${ly}" r="6" fill="${color}" fill-opacity="0.22"/>
-      <circle cx="${lx}" cy="${ly}" r="3.2" fill="${color}" stroke="var(--bg-elevated)" stroke-width="1.5"/>
-      <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(yMax)}${unit}</text>
-      <text x="${padL - 6}" y="${midY + 3.5}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(midVal)}${unit}</text>
-      <text x="${padL - 6}" y="${padT + plotH + 3}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(yMin)}${unit}</text>
-      <text x="${padL}" y="${h - 6}" text-anchor="start" font-size="10.5" fill="var(--text-muted)">${fmtTime(tMin)}</text>
-      <text x="${padL + plotW / 2}" y="${h - 6}" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">${fmtTime(Math.round((tMin + tMax) / 2))}</text>
-      <text x="${w - padR}" y="${h - 6}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtTime(tMax)}</text>
-    </svg>`;
+    <div class="chart-svg-wrap" ${chartId ? `data-chart-id="${chartId}"` : ""}>
+      <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${color}" stop-opacity="0.32"/>
+            <stop offset="100%" stop-color="${color}" stop-opacity="0.0"/>
+          </linearGradient>
+        </defs>
+        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+        <line x1="${padL}" y1="${midY}" x2="${w - padR}" y2="${midY}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+        <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="var(--border-strong)" stroke-width="1"/>
+        ${thresholdLines}
+        <path d="${areaPath}" fill="url(#${gradId})"/>
+        <polyline points="${linePoints}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="${lx}" cy="${ly}" r="6" fill="${color}" fill-opacity="0.22"/>
+        <circle cx="${lx}" cy="${ly}" r="3.2" fill="${color}" stroke="var(--bg-elevated)" stroke-width="1.5"/>
+        <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(yMax)}${unit}</text>
+        <text x="${padL - 6}" y="${midY + 3.5}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(midVal)}${unit}</text>
+        <text x="${padL - 6}" y="${padT + plotH + 3}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtAxis(yMin)}${unit}</text>
+        <text x="${padL}" y="${h - 6}" text-anchor="start" font-size="10.5" fill="var(--text-muted)">${fmtTime(tMin)}</text>
+        <text x="${padL + plotW / 2}" y="${h - 6}" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">${fmtTime(Math.round((tMin + tMax) / 2))}</text>
+        <text x="${w - padR}" y="${h - 6}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtTime(tMax)}</text>
+      </svg>
+      <div class="chart-crosshair"></div>
+      <div class="chart-tooltip"></div>
+    </div>`;
 }
 
-function chartCardHtml(title, points, unit, color, forceMax100 = false) {
+function chartCardHtml(title, points, unit, color, forceMax100 = false, thresholds = null) {
   let statsHtml = "нет данных";
   let currentBadge = "";
+  const chartId = `c-${++state.chartSeq}`;
   if (points && points.length) {
     const vals = points.map((p) => Number(p.v));
     const min = Math.min(...vals);
@@ -1185,8 +1378,193 @@ function chartCardHtml(title, points, unit, color, forceMax100 = false) {
         </span>
         <span class="chart-stats">${esc(statsHtml)}</span>
       </div>
-      ${buildLineChartSvg(points, unit, color, forceMax100)}
+      ${buildLineChartSvg(points, unit, color, forceMax100, chartId, thresholds)}
     </div>`;
+}
+
+function setupChartTooltips() {
+  document.addEventListener("mousemove", (e) => {
+    const wrap = e.target.closest?.(".chart-svg-wrap[data-chart-id]");
+    if (!wrap) return;
+    const meta = state.chartRegistry[wrap.dataset.chartId];
+    if (!meta || meta.type !== "single" || !meta.points?.length) return;
+
+    const rect = wrap.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const plotLeft = (meta.padL / meta.w) * rect.width;
+    const plotRight = rect.width - (meta.padR / meta.w) * rect.width;
+    const frac = Math.max(0, Math.min(1, (relX - plotLeft) / Math.max(1, plotRight - plotLeft)));
+    const idx = Math.round(frac * (meta.points.length - 1));
+    const pt = meta.points[idx];
+    if (!pt) return;
+
+    const xPct = ((plotLeft + frac * (plotRight - plotLeft)) / Math.max(1, rect.width)) * 100;
+    const line = wrap.querySelector(".chart-crosshair");
+    const tip = wrap.querySelector(".chart-tooltip");
+    if (line) {
+      line.style.left = `${xPct}%`;
+      line.classList.add("visible");
+    }
+    if (tip) {
+      const ts = new Date(pt.t * 1000).toLocaleString("ru-RU", {
+        day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+      });
+      tip.innerHTML = `<span class="muted">${esc(ts)}</span> · <strong style="color:${meta.color}">${Number(pt.v).toFixed(1)}${esc(meta.unit)}</strong>`;
+      tip.style.left = `${Math.max(16, Math.min(84, xPct))}%`;
+      tip.classList.add("visible");
+    }
+  });
+
+  document.addEventListener("mouseleave", (e) => {
+    const wrap = e.target?.closest?.(".chart-svg-wrap[data-chart-id]");
+    if (!wrap) return;
+    wrap.querySelector(".chart-crosshair")?.classList.remove("visible");
+    wrap.querySelector(".chart-tooltip")?.classList.remove("visible");
+  }, true);
+}
+
+// ---------- Command Palette (Ctrl+K / Cmd+K) ----------
+
+function getCommandEntries(query) {
+  const q = (query || "").trim().toLowerCase();
+  const entries = [];
+
+  // Quick actions
+  const actions = [
+    { group: "Действия", label: "Обновить данные дашборда", sub: "Refresh", run: () => loadDashboard(true) },
+    { group: "Действия", label: "Переключить тему (Тёмная / Светлая)", sub: "Theme", run: () => toggleThemeQuick() },
+    { group: "Действия", label: "Заглушить все алерты (Mute)", sub: "Mute", run: () => openMuteModal("all") },
+    { group: "Действия", label: "Показать только проблемные хосты", sub: "Filter", run: () => toggleIssuesFilter() },
+    { group: "Навигация", label: "Дашборд", sub: "Вкладка", run: () => document.querySelector('.nav-tab[data-tab="dashboard"]')?.click() },
+    { group: "Навигация", label: "Настройки → Zabbix", sub: "Раздел", run: () => goToSettingsSubtab("zabbix") },
+    { group: "Навигация", label: "Настройки → Telegram", sub: "Раздел", run: () => goToSettingsSubtab("telegram") },
+    { group: "Навигация", label: "Настройки → Правила и пороги", sub: "Раздел", run: () => goToSettingsSubtab("rules") },
+    { group: "Навигация", label: "Настройки → Панель и конфиг", sub: "Раздел", run: () => goToSettingsSubtab("panel") },
+    { group: "Навигация", label: "Настройки → Журнал алертов", sub: "Раздел", run: () => goToSettingsSubtab("history") },
+  ];
+
+  const hosts = (state.dashboard && state.dashboard.hosts) || [];
+  for (const h of hosts) {
+    entries.push({
+      group: "Хосты",
+      label: h.name,
+      sub: `${h.ip || "—"} · ${h.availability_status === "down" ? "DOWN" : "UP"}`,
+      run: () => openHostDetail(h.hostid),
+    });
+  }
+  entries.push(...actions);
+
+  if (!q) return entries.slice(0, 14);
+  return entries.filter((item) => item.label.toLowerCase().includes(q) || item.sub.toLowerCase().includes(q)).slice(0, 16);
+}
+
+function goToSettingsSubtab(sub) {
+  document.querySelector('.nav-tab[data-tab="settings"]')?.click();
+  document.querySelector(`.subnav-btn[data-subtab="${sub}"]`)?.click();
+}
+
+function toggleIssuesFilter() {
+  document.querySelector('.nav-tab[data-tab="dashboard"]')?.click();
+  const next = state.hostFilter === "alert" ? "all" : "alert";
+  state.hostFilter = next;
+  document.querySelectorAll("#hostFilterPills .filter-pill").forEach((b) => {
+    const active = b.dataset.filter === next;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  if (state.dashboard) {
+    renderStatusHero(state.dashboard, state.dashboard.hosts || [], state.settings || {});
+    renderHostsTable(state.dashboard.hosts || []);
+  }
+}
+
+function renderCommandResults() {
+  const input = document.getElementById("cmdSearchInput");
+  const listEl = document.getElementById("cmdResults");
+  if (!input || !listEl) return;
+
+  const items = getCommandEntries(input.value);
+  state.cmdItems = items;
+  if (state.cmdIndex >= items.length) state.cmdIndex = 0;
+
+  if (!items.length) {
+    listEl.innerHTML = `<div class="cmd-empty">Ничего не найдено</div>`;
+    return;
+  }
+
+  let html = "";
+  let lastGroup = "";
+  items.forEach((item, idx) => {
+    if (item.group !== lastGroup) {
+      html += `<div class="cmd-group-label">${esc(item.group)}</div>`;
+      lastGroup = item.group;
+    }
+    html += `<button type="button" class="cmd-item${idx === state.cmdIndex ? " selected" : ""}" data-cmd-idx="${idx}" role="option" aria-selected="${idx === state.cmdIndex}">
+      <span>${esc(item.label)}</span>
+      <span class="cmd-item-sub">${esc(item.sub)}</span>
+    </button>`;
+  });
+  listEl.innerHTML = html;
+}
+
+function setupCommandPalette() {
+  const input = document.getElementById("cmdSearchInput");
+  const listEl = document.getElementById("cmdResults");
+  const openBtn = document.getElementById("cmdPaletteBtn");
+
+  const open = () => {
+    state.cmdIndex = 0;
+    if (input) input.value = "";
+    renderCommandResults();
+    openDialog("commandPalette");
+    setTimeout(() => input?.focus(), 20);
+  };
+
+  openBtn?.addEventListener("click", open);
+  document.getElementById("heroIssuesBtn")?.addEventListener("click", toggleIssuesFilter);
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      const dlg = document.getElementById("commandPalette");
+      if (dlg?.open) closeDialog("commandPalette");
+      else open();
+    }
+  });
+
+  input?.addEventListener("input", () => {
+    state.cmdIndex = 0;
+    renderCommandResults();
+  });
+
+  input?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      state.cmdIndex = Math.min(state.cmdItems.length - 1, state.cmdIndex + 1);
+      renderCommandResults();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      state.cmdIndex = Math.max(0, state.cmdIndex - 1);
+      renderCommandResults();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const chosen = state.cmdItems[state.cmdIndex];
+      if (chosen) {
+        closeDialog("commandPalette");
+        chosen.run();
+      }
+    }
+  });
+
+  listEl?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cmd-idx]");
+    if (!btn) return;
+    const chosen = state.cmdItems[Number(btn.dataset.cmdIdx)];
+    if (chosen) {
+      closeDialog("commandPalette");
+      chosen.run();
+    }
+  });
 }
 
 function buildDualLineChartSvg(inPts, outPts, fmtVal) {
@@ -1375,10 +1753,12 @@ function renderHostDetail(d) {
   const diskSpaceColors = ["#f43f5e", "#f59e0b", "#06b6d4", "#10b981", "#8b5cf6", "#3b82f6"];
   const netIfaces = Array.isArray(d.charts?.network_by_iface) ? d.charts.network_by_iface : [];
   const netChartsHtml = netIfaces.map((ifc) => networkChartCardHtml(ifc)).join("");
+  const cpuThr = { warn: ov.cpu_warn ?? s.cpu_warn ?? 80, crit: ov.cpu_crit ?? s.cpu_crit ?? 95 };
+  const ramThr = { warn: ov.ram_warn ?? s.ram_warn ?? 85, crit: ov.ram_crit ?? s.ram_crit ?? 95 };
   const chartsHtml = `
     <div class="hd-charts-grid">
-      ${chartCardHtml("CPU (%)", d.charts?.cpu, "%", "#3b82f6", true)}
-      ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#10b981", true)}
+      ${chartCardHtml("CPU (%)", d.charts?.cpu, "%", "#3b82f6", true, cpuThr)}
+      ${chartCardHtml("RAM (%)", d.charts?.ram, "%", "#10b981", true, ramThr)}
       ${d.charts?.load?.length ? chartCardHtml("Load Avg (1m)", d.charts.load, "", "#f59e0b", false) : ""}
       ${diskIoChartsHtml}
       ${netChartsHtml}
@@ -1416,7 +1796,7 @@ function renderHostDetail(d) {
             </tr>`;
             const chartRow = hasPts
               ? `<tr id="${rowId}" class="disk-chart-row hidden">
-                  <td colspan="6">${chartCardHtml(`Заполненность ${dk.mount} (%)`, pts, "%", color, true)}</td>
+                  <td colspan="6">${chartCardHtml(`Заполненность ${dk.mount} (%)`, pts, "%", color, true, { warn: diskWarn, crit: diskCrit })}</td>
                 </tr>`
               : "";
             return mainRow + chartRow;
@@ -1604,7 +1984,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     btn.addEventListener("click", () => {
       state.hostView = btn.dataset.view === "table" ? "table" : "cards";
       localStorage.setItem("hostView", state.hostView);
-      if (state.dashboard) renderHostsTable(state.dashboard.hosts || []);
+      withViewTransition(() => {
+        if (state.dashboard) renderHostsTable(state.dashboard.hosts || []);
+      });
     });
   });
 

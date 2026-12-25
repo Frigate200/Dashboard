@@ -145,6 +145,8 @@ class ZabbixClient:
                         "vfs.fs.size",
                         "vfs.fs.dependent.size",
                         "agent.ping",
+                        "system.uptime",
+                        "system.uname",
                     ]
                 },
                 "searchByAny": True,
@@ -170,7 +172,7 @@ class ZabbixClient:
 
         # Organize items by host
         metrics_by_host: Dict[str, Dict[str, Any]] = {
-            hid: {"cpu": None, "ram": None, "disks_map": {}, "agent_ping": None}
+            hid: {"cpu": None, "ram": None, "disks_map": {}, "agent_ping": None, "uptime_sec": None, "uname": ""}
             for hid in host_ids
         }
 
@@ -194,12 +196,20 @@ class ZabbixClient:
                 continue
             key = item.get("key_") or ""
             val = _safe_float(item.get("lastvalue"))
+            m = metrics_by_host[hid]
+
+            if key == "system.uname":
+                raw_u = item.get("lastvalue")
+                if raw_u:
+                    m["uname"] = str(raw_u)
+                continue
             if val is None:
                 continue
-            m = metrics_by_host[hid]
 
             if key == "agent.ping":
                 m["agent_ping"] = int(val)
+            elif key == "system.uptime":
+                m["uptime_sec"] = int(val)
             elif key.startswith("system.cpu.util") and ("idle" in key):
                 idle_cpu = max(0.0, min(100.0, 100.0 - val))
                 if m["cpu"] is None:
@@ -276,6 +286,12 @@ class ZabbixClient:
                 "error": primary.get("error") or h.get("error") or "",
                 "cpu_pct": metrics_by_host[hid]["cpu"],
                 "ram_pct": metrics_by_host[hid]["ram"],
+                "uptime_sec": metrics_by_host[hid]["uptime_sec"],
+                "os_type": _detect_os_type(
+                    h.get("name") or h.get("host", ""),
+                    [g.get("name", "") for g in (h.get("groups") or [])],
+                    metrics_by_host[hid]["uname"],
+                ),
                 "disks": disks,
                 "max_disk_pct": max_disk,
             }
@@ -836,6 +852,17 @@ def _forecast_disk_full(points: List[Dict[str, Any]], current_pct: Optional[floa
     if slope < -0.05:
         return {"status": "freeing", "rate_pct_h": round(slope, 2), "eta_hours": None}
     return {"status": "stable", "rate_pct_h": round(slope, 2), "eta_hours": None}
+
+
+def _detect_os_type(name: str, groups: List[str], uname: str) -> str:
+    blob = " ".join([name, uname, *groups]).lower()
+    if "mikrotik" in blob or "microtik" in blob or "routeros" in blob:
+        return "router"
+    if "windows" in blob or "win32" in blob or "win64" in blob:
+        return "windows"
+    if "linux" in blob or "ubuntu" in blob or "debian" in blob or "centos" in blob or "proxmox" in blob or "pve" in blob:
+        return "linux"
+    return "server"
 
 
 def _safe_float(val: Any) -> Optional[float]:

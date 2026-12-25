@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zabbix Monitor — Панель мониторинга</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225b" />
 </head>
 <body>
 <div class="app-shell">
@@ -46,6 +46,11 @@
   <header class="topbar">
     <div class="topbar-title" id="pageTitle">Дашборд</div>
     <div class="topbar-right">
+      <button class="cmd-trigger" id="cmdPaletteBtn" type="button" title="Быстрый поиск (Ctrl+K)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>Поиск…</span>
+        <kbd>⌘K</kbd>
+      </button>
       <span class="status-pill" id="lastUpdateText">Загрузка...</span>
       <button class="btn btn-secondary btn-icon-pill" id="themeToggleBtn" type="button" title="Переключить тему">
         <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -95,67 +100,39 @@
       <div id="errorBanner" class="alert-banner error hidden"></div>
       <div id="mutesBanner" class="alert-banner warning hidden"></div>
 
-      <div class="kpi-grid">
-        <div class="kpi-card kpi-blue">
-          <div class="kpi-top">
-            <span class="kpi-label">Всего хостов</span>
-            <span class="kpi-icon kpi-icon-blue" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2" y="2" width="20" height="8" rx="2" ry="2"/>
-                <rect x="2" y="14" width="20" height="8" rx="2" ry="2"/>
-                <line x1="6" y1="6" x2="6.01" y2="6"/>
-                <line x1="6" y1="18" x2="6.01" y2="18"/>
-              </svg>
-            </span>
+      <section class="status-hero status-ok" id="statusHero" aria-label="Сводка состояния инфраструктуры">
+        <div class="hero-main">
+          <div class="hero-head">
+            <span class="hero-pulse" id="heroPulse" aria-hidden="true"></span>
+            <div class="hero-titles">
+              <div class="hero-title" id="heroTitle">Загрузка состояния…</div>
+              <div class="hero-subtitle" id="kpiAvailabilityPct">Под мониторингом Zabbix</div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm hero-filter-btn" id="heroIssuesBtn">Только проблемы</button>
           </div>
-          <div class="kpi-value" id="kpiTotalHosts">0</div>
-          <div class="kpi-meta">Под мониторингом Zabbix</div>
+          <div class="health-strip" id="healthStrip" aria-label="Сегментная полоса доступности хостов"></div>
         </div>
-        <div class="kpi-card kpi-green">
-          <div class="kpi-top">
-            <span class="kpi-label">Доступны / Недоступны</span>
-            <span class="kpi-icon kpi-icon-green" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                <polyline points="22 4 12 14.01 9 11.01"/>
-              </svg>
-            </span>
+        <div class="hero-stats">
+          <div class="hero-stat">
+            <span class="hero-stat-label">Всего</span>
+            <strong class="hero-stat-val" id="kpiTotalHosts">0</strong>
           </div>
-          <div class="kpi-value">
-            <span class="text-ok" id="kpiUpHosts">0</span>
-            <span class="muted slash"> / </span>
-            <span class="text-crit" id="kpiDownHosts">0</span>
+          <div class="hero-stat">
+            <span class="hero-stat-label">UP / DOWN</span>
+            <strong class="hero-stat-val"><span class="text-ok" id="kpiUpHosts">0</span><span class="muted"> / </span><span class="text-crit" id="kpiDownHosts">0</span></strong>
           </div>
-          <div class="kpi-meta" id="kpiAvailabilityPct">—</div>
+          <div class="hero-stat">
+            <span class="hero-stat-label">Триггеры</span>
+            <strong class="hero-stat-val text-warn" id="kpiTriggers">0</strong>
+          </div>
+          <div class="hero-stat">
+            <span class="hero-stat-label">Алерты</span>
+            <strong class="hero-stat-val text-crit" id="kpiAlerts">0</strong>
+          </div>
         </div>
-        <div class="kpi-card kpi-amber">
-          <div class="kpi-top">
-            <span class="kpi-label">Активные триггеры</span>
-            <span class="kpi-icon kpi-icon-amber" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                <line x1="12" y1="9" x2="12" y2="13"/>
-                <line x1="12" y1="17" x2="12.01" y2="17"/>
-              </svg>
-            </span>
-          </div>
-          <div class="kpi-value text-warn" id="kpiTriggers">0</div>
-          <div class="kpi-meta">Проблемы из Zabbix</div>
-        </div>
-        <div class="kpi-card kpi-red">
-          <div class="kpi-top">
-            <span class="kpi-label">Алерты в работе</span>
-            <span class="kpi-icon kpi-icon-red" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
-                <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-              </svg>
-            </span>
-          </div>
-          <div class="kpi-value text-crit" id="kpiAlerts">0</div>
-          <div class="kpi-meta">Статус firing в движке</div>
-        </div>
-      </div>
+      </section>
+
+      <div class="spotlight-grid" id="spotlightGrid"></div>
 
       <div class="overview-grid" id="overviewGrid"></div>
 
@@ -796,6 +773,16 @@
       </form>
   </dialog>
 
-  <script src="/static/app.js?v=20261225"></script>
+  <!-- ==================== COMMAND PALETTE (Ctrl+K) ==================== -->
+  <dialog id="commandPalette" class="modal-dialog cmd-palette" closedby="any" aria-label="Командная палитра">
+    <div class="cmd-input-wrap">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="search" id="cmdSearchInput" class="cmd-input" placeholder="Перейти к хосту, разделу настроек или действию…" autocomplete="off" />
+      <kbd class="cmd-esc">ESC</kbd>
+    </div>
+    <div id="cmdResults" class="cmd-results" role="listbox"></div>
+  </dialog>
+
+  <script src="/static/app.js?v=20261225b"></script>
 </body>
 </html>
