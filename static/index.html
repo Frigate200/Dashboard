@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zabbix Monitor — Панель мониторинга</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225g" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225h" />
 </head>
 <body>
 <div class="app-shell">
@@ -38,6 +38,7 @@
             <line x1="12" y1="22.08" x2="12" y2="12"/>
           </svg>
           <span>Контейнеры</span>
+          <span class="nav-badge hidden" id="dockerNavBadge">0</span>
         </button>
         <button class="nav-tab" data-tab="settings" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -261,14 +262,14 @@
           <table class="data-table docker-table">
             <thead>
               <tr>
-                <th>Контейнер</th>
+                <th class="dc-sort" data-dc-sort="name">Контейнер</th>
                 <th>Хост</th>
                 <th>Статус</th>
-                <th>CPU</th>
-                <th>RAM</th>
-                <th>Сеть ↓ / ↑</th>
-                <th>Uptime</th>
-                <th>Рестарты</th>
+                <th class="dc-sort" data-dc-sort="cpu">CPU</th>
+                <th class="dc-sort" data-dc-sort="ram">RAM</th>
+                <th class="dc-sort" data-dc-sort="net">Сеть ↓ / ↑</th>
+                <th class="dc-sort" data-dc-sort="uptime">Uptime</th>
+                <th class="dc-sort" data-dc-sort="restarts">Рестарты</th>
               </tr>
             </thead>
             <tbody id="dockerTableBody">
@@ -876,6 +877,6 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js?v=20261225g"></script>
+  <script src="/static/app.js?v=20261225h"></script>
 </body>
 </html>

@@ -75,6 +75,7 @@ class TelegramClient:
         thread_id: Optional[str] = None,
         parse_mode: str = "HTML",
         disable_web_page_preview: bool = True,
+        reply_markup: Optional[Dict[str, Any]] = None,
         max_retries: int = 3,
     ) -> Tuple[bool, str, int]:
         """Send message with exponential backoff retry. Returns (ok, error_message, attempts)."""
@@ -89,6 +90,8 @@ class TelegramClient:
             "parse_mode": parse_mode,
             "disable_web_page_preview": disable_web_page_preview,
         }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         if thread_id and str(thread_id).strip():
             try:
                 payload["message_thread_id"] = int(str(thread_id).strip())
@@ -141,6 +144,19 @@ class TelegramClient:
                 await asyncio.sleep(backoff)
 
         return False, last_err, max_retries
+
+    async def answer_callback_query(self, callback_query_id: str, text: str = "", show_alert: bool = False) -> bool:
+        if not self.bot_token or not callback_query_id:
+            return False
+        payload: Dict[str, Any] = {"callback_query_id": str(callback_query_id), "show_alert": show_alert}
+        if text:
+            payload["text"] = text
+        try:
+            async with self._client() as client:
+                resp = await client.post(f"{self.base_url}/answerCallbackQuery", json=payload)
+                return resp.status_code == 200 and bool(resp.json().get("ok"))
+        except Exception:
+            return False
 
     async def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         try:

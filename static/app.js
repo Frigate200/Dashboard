@@ -17,6 +17,7 @@ const state = {
   docker: null,
   dockerFilter: "all",
   dockerHostFilter: "all",
+  dockerSort: { key: "default", dir: "desc" },
   activeDocker: null,
   activeDockerHours: 24,
 };
@@ -2366,6 +2367,28 @@ function getDockerBadge(c) {
 }
 
 async function loadDockerContainers(forceRefresh = false) {
+  const sort = state.dockerSort || { key: "default", dir: "desc" };
+  if (sort.key && sort.key !== "default") {
+    const mul = sort.dir === "asc" ? 1 : -1;
+    list = [...list].sort((a, b) => {
+      if (sort.key === "name") return a.name.localeCompare(b.name) * mul;
+      const valOf = (x) => {
+        if (sort.key === "cpu") return x.cpu_pct ?? -1;
+        if (sort.key === "ram") return x.memory_bytes ?? -1;
+        if (sort.key === "net") return (x.net_rx_bps ?? 0) + (x.net_tx_bps ?? 0);
+        if (sort.key === "uptime") return x.uptime_sec ?? -1;
+        if (sort.key === "restarts") return x.restart_count ?? 0;
+        return 0;
+      };
+      return (valOf(a) - valOf(b)) * mul;
+    });
+  }
+  document.querySelectorAll(".dc-sort").forEach((th) => {
+    const active = th.dataset.dcSort === sort.key;
+    th.classList.toggle("is-sorted", active);
+    th.dataset.sortDir = active ? sort.dir : "";
+  });
+
   const tbody = document.getElementById("dockerTableBody");
   if (!state.docker && tbody) {
     tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Загрузка контейнеров…</td></tr>';
@@ -2392,6 +2415,17 @@ function renderDockerContainers() {
   setText("dcRunning", s.running || 0);
   setText("dcStopped", s.stopped || 0);
   setText("dcRestarts", (s.restarting || 0) + (s.oom_killed || 0));
+
+  const navBadge = document.getElementById("dockerNavBadge");
+  if (navBadge) {
+    const bad = (s.stopped || 0) + (s.oom_killed || 0);
+    if (bad > 0) {
+      navBadge.textContent = String(bad);
+      navBadge.classList.remove("hidden");
+    } else {
+      navBadge.classList.add("hidden");
+    }
+  }
 
   const hosts = data.hosts || [];
   const metaWrap = document.getElementById("dockerHostsMeta");
@@ -2445,6 +2479,28 @@ function renderDockerContainers() {
       if (!hay.includes(query)) return false;
     }
     return true;
+  });
+
+  const sort = state.dockerSort || { key: "default", dir: "desc" };
+  if (sort.key && sort.key !== "default") {
+    const mul = sort.dir === "asc" ? 1 : -1;
+    list = [...list].sort((a, b) => {
+      if (sort.key === "name") return a.name.localeCompare(b.name) * mul;
+      const valOf = (x) => {
+        if (sort.key === "cpu") return x.cpu_pct ?? -1;
+        if (sort.key === "ram") return x.memory_bytes ?? -1;
+        if (sort.key === "net") return (x.net_rx_bps ?? 0) + (x.net_tx_bps ?? 0);
+        if (sort.key === "uptime") return x.uptime_sec ?? -1;
+        if (sort.key === "restarts") return x.restart_count ?? 0;
+        return 0;
+      };
+      return (valOf(a) - valOf(b)) * mul;
+    });
+  }
+  document.querySelectorAll(".dc-sort").forEach((th) => {
+    const active = th.dataset.dcSort === sort.key;
+    th.classList.toggle("is-sorted", active);
+    th.dataset.sortDir = active ? sort.dir : "";
   });
 
   const tbody = document.getElementById("dockerTableBody");
@@ -2616,6 +2672,17 @@ function setupDockerControls() {
   });
   document.getElementById("dockerSearch")?.addEventListener("input", () => renderDockerContainers());
   document.getElementById("dockerRefreshBtn")?.addEventListener("click", () => loadDockerContainers(true));
+  document.querySelectorAll(".dc-sort").forEach((th) => {
+    th.addEventListener("click", () => {
+      const key = th.dataset.dcSort;
+      if (state.dockerSort.key === key) {
+        state.dockerSort.dir = state.dockerSort.dir === "desc" ? "asc" : "desc";
+      } else {
+        state.dockerSort = { key, dir: key === "name" ? "asc" : "desc" };
+      }
+      renderDockerContainers();
+    });
+  });
   document.querySelectorAll("#ddRangeGroup button").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (state.activeDocker) {
@@ -2667,5 +2734,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await loadSettings();
   await loadDashboard();
-  setInterval(() => loadDashboard(false), 30000);
+  setInterval(() => {
+    loadDashboard(false);
+    const activeTab = document.querySelector(".tab-panel.active")?.id;
+    if (activeTab === "tab-containers") {
+      loadDockerContainers(false);
+    }
+  }, 30000);
 });

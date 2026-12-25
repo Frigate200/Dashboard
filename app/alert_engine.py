@@ -3,12 +3,12 @@ import html
 import logging
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app import db
 from app.telegram_client import TelegramClient
-from app.zabbix_client import ZabbixClient, ZabbixError
+from app.zabbix_client import ZabbixClient, ZabbixError, _fetch_docker_containers_impl
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,8 @@ class AlertEngine:
         self._lock = asyncio.Lock()
         self._last_tg_update_id: Optional[int] = None
         self._last_tg_token: str = ""
+        self._last_digest_date: str = ""
+        self._last_docker_snapshot: Optional[Dict[str, Any]] = None
         # In-memory sparkline history: hostid -> {"cpu": deque, "ram": deque}
         self._history: Dict[str, Dict[str, deque]] = {}
         # Fleet-wide average history for the overview charts
@@ -96,45 +98,64 @@ class AlertEngine:
                         if self._last_tg_update_id is None or uid > self._last_tg_update_id:
                             self._last_tg_update_id = uid
 
+                    cb = upd.get("callback_query")
+                    if cb:
+                        await self._handle_telegram_callback(tg_client, cb)
+                        continue
+
                     msg = upd.get("message") or upd.get("channel_post") or {}
                     text = (msg.get("text") or "").strip()
                     if not text:
                         continue
 
                     cmd = text.split()[0].split("@")[0].lower()
-                    if cmd != "/id":
-                        continue
-
                     chat = msg.get("chat") or {}
                     chat_id = chat.get("id")
                     if chat_id is None:
                         continue
-
-                    from_user = msg.get("from") or {}
-                    user_id = from_user.get("id")
                     thread_id = msg.get("message_thread_id")
-                    chat_type = chat.get("type") or ""
-                    chat_title = chat.get("title") or ""
 
-                    lines = ["🆔 <b>Информация о чате и пользователе</b>"]
-                    lines.append(f"<b>Chat ID:</b> <code>{html.escape(str(chat_id))}</code>")
-                    if chat_title:
-                        lines.append(f"<b>Чат:</b> {html.escape(str(chat_title))} ({html.escape(str(chat_type))})")
-                    if thread_id is not None:
-                        lines.append(f"<b>Thread ID (топик):</b> <code>{html.escape(str(thread_id))}</code>")
-                    if user_id is not None:
-                        lines.append(f"<b>Ваш User ID:</b> <code>{html.escape(str(user_id))}</code>")
+                    if cmd == "/id":
+                        from_user = msg.get("from") or {}
+                        user_id = from_user.get("id")
+                        chat_type = chat.get("type") or ""
+                        chat_title = chat.get("title") or ""
+                        lines = ["🆔 <b>Информация о чате и пользователе</b>"]
+                        lines.append(f"<b>Chat ID:</b> <code>{html.escape(str(chat_id))}</code>")
+                        if chat_title:
+                            lines.append(f"<b>Чат:</b> {html.escape(str(chat_title))} ({html.escape(str(chat_type))})")
+                        if thread_id is not None:
+                            lines.append(f"<b>Thread ID (топик):</b> <code>{html.escape(str(thread_id))}</code>")
+                        if user_id is not None:
+                            lines.append(f"<b>Ваш User ID:</b> <code>{html.escape(str(user_id))}</code>")
+                        reply_text = "\n".join(lines)
+                    elif cmd in ("/status", "/статус"):
+                        reply_text = self._build_status_message()
+                    elif cmd in ("/disks", "/диски"):
+                        reply_text = self._build_disks_message()
+                    elif cmd in ("/containers", "/docker"):
+                        reply_text = await self._build_containers_message()
+                    elif cmd in ("/help", "/start"):
+                        reply_text = (
+                            "🤖 <b>Команды мониторинга</b>\n"
+                            "/status — сводка по хостам, камерам и контейнерам\n"
+                            "/disks — топ заполненных дисков\n"
+                            "/containers — статус Docker-контейнеров\n"
+                            "/id — узнать Chat ID и Thread ID"
+                        )
+                    else:
+                        continue
 
                     ok, err, _attempts = await tg_client.send_message(
                         chat_id=str(chat_id),
-                        text="\n".join(lines),
+                        text=reply_text,
                         thread_id=str(thread_id) if thread_id is not None else None,
                         max_retries=2,
                     )
                     if ok:
-                        logger.info("Replied to /id in chat_id=%s", chat_id)
+                        logger.info("Replied to %s in chat_id=%s", cmd, chat_id)
                     else:
-                        logger.warning("Failed to reply to /id in chat_id=%s: %s", chat_id, err)
+                        logger.warning("Failed to reply to %s in chat_id=%s: %s", cmd, chat_id, err)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -279,7 +300,167 @@ class AlertEngine:
                 return
 
             if evaluate_alerts:
-                await self._evaluate_and_notify(settings, snap.get("hosts", []), snap.get("triggers", []))
+                docker_snap = None
+                try:
+                    docker_snap = await _fetch_docker_containers_impl(client)
+                    self._last_docker_snapshot = docker_snap
+                except Exception as exc:
+                    logger.debug("Docker poll skipped: %s", exc)
+                await self._evaluate_and_notify(settings, snap.get("hosts", []), snap.get("triggers", []), docker_snap=docker_snap)
+                await self._maybe_send_morning_digest(settings)
+
+    async def _handle_telegram_callback(self, tg_client: TelegramClient, cb: Dict[str, Any]) -> None:
+        cb_id = str(cb.get("id") or "")
+        data = str(cb.get("data") or "")
+        if not data.startswith("mute:"):
+            await tg_client.answer_callback_query(cb_id)
+            return
+        parts = data.split(":")
+        if len(parts) != 3:
+            await tg_client.answer_callback_query(cb_id, "Неверная команда", show_alert=True)
+            return
+        _, hostid, hours_s = parts
+        try:
+            hours = max(1, min(int(hours_s), 24))
+        except ValueError:
+            hours = 1
+        host_name = next(
+            (h.get("name", hostid) for h in self.last_snapshot.get("hosts", []) if str(h.get("hostid")) == str(hostid)),
+            str(hostid),
+        )
+        muted_until = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")
+        db.add_mute(
+            scope="host",
+            hostid=str(hostid),
+            host_name=host_name,
+            reason=f"Telegram Mute ({hours}ч)",
+            muted_until=muted_until,
+        )
+        await tg_client.answer_callback_query(cb_id, f"🔇 {host_name} заглушён на {hours} ч", show_alert=False)
+        msg = cb.get("message") or {}
+        chat_id = (msg.get("chat") or {}).get("id")
+        thread_id = msg.get("message_thread_id")
+        if chat_id is not None:
+            await tg_client.send_message(
+                chat_id=str(chat_id),
+                text=f"🔇 Хост <b>{html.escape(host_name)}</b> заглушён на <b>{hours} ч</b> (из Telegram).",
+                thread_id=str(thread_id) if thread_id is not None else None,
+                max_retries=1,
+            )
+
+    def _build_status_message(self) -> str:
+        hosts = self.last_snapshot.get("hosts") or []
+        triggers = self.last_snapshot.get("triggers") or []
+        up = sum(1 for h in hosts if h.get("availability_status") == "up")
+        down = [h for h in hosts if h.get("availability_status") == "down"]
+        lines = [
+            "📊 <b>Статус инфраструктуры</b>",
+            f"<b>Хосты:</b> {up} / {len(hosts)} UP" + (f" (DOWN: {len(down)})" if down else ""),
+        ]
+        if down:
+            names = ", ".join(html.escape(h["name"]) for h in down[:8])
+            lines.append(f"🔴 <b>Недоступны:</b> {names}")
+        lines.append(f"<b>Активные триггеры Zabbix:</b> {len(triggers)}")
+        try:
+            ycams = db.yucca_list_cameras()
+            if ycams:
+                yon = sum(1 for c in ycams if c.get("status") == "ONLINE")
+                yoff = [c for c in ycams if c.get("status") == "OFFLINE"]
+                lines.append(f"<b>Камеры Yucca:</b> {yon} / {len(ycams)} в сети")
+                if yoff:
+                    ynames = ", ".join(html.escape(c.get("cam_name") or f"cam-{c['cam_id']}") for c in yoff[:8])
+                    lines.append(f"📹 <b>Офлайн:</b> {ynames}")
+        except Exception:
+            pass
+        ds = self._last_docker_snapshot
+        if ds and ds.get("summary"):
+            s = ds["summary"]
+            lines.append(
+                f"<b>Docker-контейнеры:</b> {s.get('running', 0)} / {s.get('total', 0)} running"
+                + (f" (stopped: {s.get('stopped', 0)})" if s.get("stopped") else "")
+            )
+        lines.append(f"<i>{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</i>")
+        return "\n".join(lines)
+
+    def _build_disks_message(self) -> str:
+        entries = []
+        for h in self.last_snapshot.get("hosts") or []:
+            for d in h.get("disks") or []:
+                pct = d.get("used_pct")
+                if pct is None:
+                    continue
+                fb = d.get("free_bytes")
+                tb = d.get("total_bytes")
+                entries.append((pct, h.get("name", ""), d.get("mount", ""), fb, tb))
+        entries.sort(key=lambda x: x[0], reverse=True)
+        if not entries:
+            return "💾 Нет данных по дискам."
+        lines = ["💾 <b>Топ заполненных дисков</b>"]
+        for pct, hname, mount, fb, tb in entries[:10]:
+            icon = "🔴" if pct >= 90 else ("🟠" if pct >= 80 else "🟢")
+            extra = ""
+            if fb is not None:
+                extra = f" · свободно {fb / (1024 ** 3):.1f} GiB"
+            lines.append(f"{icon} <b>{html.escape(hname)}</b> <code>{html.escape(mount)}</code> — <b>{pct:.1f}%</b>{extra}")
+        return "\n".join(lines)
+
+    async def _build_containers_message(self) -> str:
+        ds = self._last_docker_snapshot
+        if not ds:
+            settings = db.get_raw_settings()
+            zbx_url = (settings.get("zabbix_url") or "").strip()
+            zbx_token = (settings.get("zabbix_api_token") or "").strip()
+            if zbx_url and zbx_token:
+                try:
+                    c = ZabbixClient(
+                        url=zbx_url,
+                        api_token=zbx_token,
+                        auth_mode=settings.get("zabbix_auth_mode", "bearer"),
+                        verify_ssl=bool(settings.get("verify_ssl", True)),
+                    )
+                    ds = await _fetch_docker_containers_impl(c)
+                    self._last_docker_snapshot = ds
+                except Exception as exc:
+                    return f"🐳 Ошибка опроса Docker: {html.escape(str(exc))}"
+        if not ds or not ds.get("containers"):
+            return "🐳 Docker-контейнеры не найдены."
+        s = ds["summary"]
+        lines = [f"🐳 <b>Docker-контейнеры:</b> {s['running']} / {s['total']} running"]
+        bad = [c for c in ds["containers"] if not c["running"] or c["restarting"] or c["oom_killed"]]
+        if bad:
+            lines.append("<b>Проблемные:</b>")
+            for c in bad[:10]:
+                lines.append(f"🔴 <code>{html.escape(c['name'])}</code> ({html.escape(c['host_name'])}) — {html.escape(c['status'])}")
+        top_ram = sorted(
+            [c for c in ds["containers"] if c.get("memory_bytes")],
+            key=lambda x: x["memory_bytes"],
+            reverse=True,
+        )[:5]
+        if top_ram:
+            lines.append("<b>Топ по RAM:</b>")
+            for c in top_ram:
+                mb = c["memory_bytes"] / (1024 ** 2)
+                val_s = f"{mb / 1024:.2f} GiB" if mb >= 1024 else f"{mb:.0f} MiB"
+                lines.append(f"• <code>{html.escape(c['name'])}</code> — {val_s} (CPU {c['cpu_pct'] or 0:.1f}%)")
+        return "\n".join(lines)
+
+    async def _maybe_send_morning_digest(self, settings: Dict[str, Any]) -> None:
+        if not settings.get("telegram_enabled"):
+            return
+        now_local = datetime.now()
+        today = now_local.strftime("%Y-%m-%d")
+        # Send once daily around 09:00-09:15 local time
+        if now_local.hour != 9 or now_local.minute > 15 or self._last_digest_date == today:
+            return
+        self._last_digest_date = today
+        chat_id = str(settings.get("telegram_chat_id", "")).strip()
+        thread_id = str(settings.get("telegram_thread_id", "")).strip() or None
+        token = (settings.get("telegram_bot_token") or "").strip()
+        if not chat_id or not token:
+            return
+        tg = TelegramClient(token, proxy=settings.get("telegram_proxy") or None)
+        text = "☀️ <b>Утренний дайджест</b>\n\n" + self._build_status_message() + "\n\n" + self._build_disks_message()
+        await tg.send_message(chat_id=chat_id, text=text, thread_id=thread_id, max_retries=2)
 
     def _record_history(self, hosts: List[Dict[str, Any]]) -> None:
         seen = set()
@@ -308,6 +489,7 @@ class AlertEngine:
         settings: Dict[str, Any],
         hosts: List[Dict[str, Any]],
         triggers: List[Dict[str, Any]],
+        docker_snap: Optional[Dict[str, Any]] = None,
     ) -> None:
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat(timespec="seconds")
@@ -411,6 +593,32 @@ class AlertEngine:
                         "severity": sev,
                         "value": val_text,
                         "threshold": f"{thr:.1f}%",
+                    }
+
+        # Docker container health alerts
+        if docker_snap and docker_snap.get("containers"):
+            for c in docker_snap["containers"]:
+                hid = str(c.get("hostid") or "")
+                cname = c.get("name") or ""
+                if not hid or not cname:
+                    continue
+                ov = overrides.get(hid) or {}
+                if ov.get("alerts_disabled"):
+                    continue
+                if c.get("oom_killed") or c.get("dead") or not c.get("running") or c.get("restarting"):
+                    sev = "critical" if (c.get("oom_killed") or c.get("dead") or not c.get("running")) else "warning"
+                    status_label = "OOM killed" if c.get("oom_killed") else c.get("status", "exited")
+                    key = f"{hid}:docker({cname}):{sev}"
+                    detected[key] = {
+                        "dedup_key": key,
+                        "hostid": hid,
+                        "host_name": c.get("host_name") or hid,
+                        "host_ip": c.get("host_ip") or "",
+                        "metric_or_trigger": f"Docker-контейнер {cname}",
+                        "severity": sev,
+                        "value": status_label,
+                        "threshold": "running",
+                        "source": "docker",
                     }
 
         # Active Zabbix triggers
@@ -649,10 +857,20 @@ class AlertEngine:
                     )
                     new_state["last_notified_at"] = now_iso
                 else:
+                    reply_markup = None
+                    if alert.get("hostid"):
+                        hid_s = str(alert["hostid"])
+                        reply_markup = {
+                            "inline_keyboard": [[
+                                {"text": "🔇 Mute 1ч", "callback_data": f"mute:{hid_s}:1"},
+                                {"text": "🔇 Mute 4ч", "callback_data": f"mute:{hid_s}:4"},
+                            ]]
+                        }
                     ok, err, attempts = await tg_client.send_message(
                         chat_id=chat_id,
                         text=msg_text,
                         thread_id=thread_id,
+                        reply_markup=reply_markup,
                     )
                     db.add_alert_history(
                         dedup_key=key,
@@ -798,6 +1016,8 @@ def _fmt_duration(seconds: int) -> str:
 
 
 def _source_tag(dedup_key: str, explicit_source: Optional[str] = None) -> str:
+    if explicit_source == "docker" or ":docker(" in dedup_key:
+        return "[Docker]"
     if explicit_source == "zabbix" or ":trigger_" in dedup_key:
         return "[Zabbix]"
     if explicit_source == "custom" or ":custom_" in dedup_key:

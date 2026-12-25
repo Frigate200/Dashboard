@@ -2369,3 +2369,38 @@ dialog.modal-dialog.cmd-palette {
   color: var(--text);
   word-break: break-all;
 }
+
+.nav-badge {
+  margin-left: auto;
+  background: var(--red, #ef4444);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dc-sort {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.dc-sort:hover {
+  color: var(--text);
+}
+
+.dc-sort.is-sorted[data-sort-dir="desc"]::after {
+  content: " ↓";
+  color: var(--accent, #60a5fa);
+}
+
+.dc-sort.is-sorted[data-sort-dir="asc"]::after {
+  content: " ↑";
+  color: var(--accent, #60a5fa);
+}

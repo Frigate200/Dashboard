@@ -581,7 +581,16 @@ class ZabbixClient:
                         dio["queue"] = round(max(0.0, val), 2)
             elif key.startswith("net.if.in[") or key.startswith("net.if.out["):
                 if val is not None:
-                    if_name = _extract_mount(key)
+                    raw_if = _extract_mount(key)
+                    if re.match(r"^if(?:HC)?(?:In|Out)Octets\.", raw_if):
+                        idx = raw_if.split(".", 1)[1]
+                        iname = item.get("name") or ""
+                        if ":" in iname:
+                            if_name = iname.split(":", 1)[0].strip()
+                        else:
+                            if_name = f"if{idx}"
+                    else:
+                        if_name = raw_if
                     if if_name not in net_map:
                         net_map[if_name] = {"name": if_name, "in_bps": None, "out_bps": None, "units": item.get("units") or "bps"}
                     if if_name not in net_chart_items:
