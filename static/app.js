@@ -14,6 +14,9 @@ const state = {
   yucca: null,
   yuccaFilter: "all",
   yuccaIncFilter: "all",
+  docker: null,
+  dockerFilter: "all",
+  dockerHostFilter: "all",
 };
 
 function withViewTransition(fn) {
@@ -199,6 +202,9 @@ function setupNavigation() {
         if (titleEl) titleEl.textContent = btn.querySelector("span")?.textContent || "";
         document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
       });
+      if (tab === "containers") {
+        loadDockerContainers(false);
+      }
       if (tab === "yucca") {
         loadYucca(false);
       }
@@ -2311,12 +2317,167 @@ function setupYuccaControls() {
   });
 }
 
+// ---------- Docker Containers ----------
+
+function fmtBytesCompact(bytes) {
+  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "—";
+  const b = Number(bytes);
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(2)} GiB`;
+  if (b >= 1024 ** 2) return `${(b / 1024 ** 2).toFixed(1)} MiB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KiB`;
+  return `${Math.round(b)} B`;
+}
+
+function fmtDockerUptime(sec) {
+  if (sec === null || sec === undefined || sec < 0) return "—";
+  const s = Math.floor(sec);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}д ${h}ч`;
+  if (h > 0) return `${h}ч ${m}м`;
+  return `${Math.max(1, m)}м`;
+}
+
+async function loadDockerContainers(forceRefresh = false) {
+  const tbody = document.getElementById("dockerTableBody");
+  if (!state.docker && tbody) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">Загрузка контейнеров…</td></tr>';
+  }
+  try {
+    const data = await api(`/api/docker/containers?refresh=${forceRefresh ? "true" : "false"}`);
+    state.docker = data;
+    renderDockerContainers();
+    if (forceRefresh) toast("Список контейнеров обновлён", "ok");
+  } catch (err) {
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Ошибка загрузки: ${esc(err.message)}</td></tr>`;
+    }
+    toast(`Ошибка Docker: ${err.message}`, "error");
+  }
+}
+
+function renderDockerContainers() {
+  const data = state.docker;
+  if (!data) return;
+  const s = data.summary || {};
+  const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v ?? 0); };
+  setText("dcTotal", s.total || 0);
+  setText("dcRunning", s.running || 0);
+  setText("dcStopped", s.stopped || 0);
+  setText("dcRestarts", (s.restarting || 0) + (s.oom_killed || 0));
+
+  const hostSelect = document.getElementById("dockerHostFilter");
+  const hosts = data.hosts || [];
+  if (hostSelect) {
+    if (hosts.length > 1) {
+      hostSelect.classList.remove("hidden");
+      const current = state.dockerHostFilter;
+      hostSelect.innerHTML =
+        '<option value="all">Все хосты</option>' +
+        hosts.map((h) => `<option value="${esc(h.hostid)}"${current === h.hostid ? " selected" : ""}>${esc(h.name)}</option>`).join("");
+    } else {
+      hostSelect.classList.add("hidden");
+      state.dockerHostFilter = "all";
+    }
+  }
+
+  const query = (document.getElementById("dockerSearch")?.value || "").trim().toLowerCase();
+  const filter = state.dockerFilter || "all";
+  const hostFilter = state.dockerHostFilter || "all";
+
+  let list = (data.containers || []).filter((c) => {
+    if (hostFilter !== "all" && String(c.hostid) !== String(hostFilter)) return false;
+    if (filter === "running" && (!c.running || c.paused || c.restarting)) return false;
+    if (filter === "stopped" && c.running) return false;
+    if (filter === "restarts" && !c.restarting && !(c.restart_count > 0) && !c.oom_killed) return false;
+    if (query) {
+      const hay = `${c.name} ${c.image} ${c.host_name} ${c.status}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  const tbody = document.getElementById("dockerTableBody");
+  if (!tbody) return;
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">Контейнеры не найдены</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = list.map((c) => {
+    let badgeClass = "dc-badge-ok";
+    let statusLabel = c.status || "running";
+    if (c.oom_killed) {
+      badgeClass = "dc-badge-down";
+      statusLabel = "OOM killed";
+    } else if (c.dead) {
+      badgeClass = "dc-badge-down";
+      statusLabel = "dead";
+    } else if (c.restarting) {
+      badgeClass = "dc-badge-warn";
+      statusLabel = "restarting";
+    } else if (!c.running) {
+      badgeClass = "dc-badge-down";
+      statusLabel = c.exit_code !== null && c.exit_code !== undefined ? `${c.status} (${c.exit_code})` : c.status;
+    } else if (c.paused) {
+      badgeClass = "dc-badge-warn";
+      statusLabel = "paused";
+    }
+
+    const cpuText = c.cpu_pct !== null && c.cpu_pct !== undefined && c.running ? `${c.cpu_pct.toFixed(2)}%` : "—";
+    const memText = c.memory_bytes !== null && c.memory_bytes !== undefined && c.running ? fmtBytesCompact(c.memory_bytes) : "—";
+    const uptimeText = c.running
+      ? fmtDockerUptime(c.uptime_sec)
+      : (c.finished_at ? `стоп ${fmtUnix(c.finished_at)}` : "—");
+    const restartsText = c.restart_count > 0
+      ? `<span class="dc-restart-warn">${c.restart_count}</span>`
+      : "0";
+
+    return `<tr>
+      <td>
+        <div class="dc-name">${esc(c.name)}</div>
+        <div class="dc-image">${esc(c.image || "—")}</div>
+      </td>
+      <td>
+        <button type="button" class="link-btn" data-action="open-host" data-hostid="${esc(c.hostid)}">${esc(c.host_name)}</button>
+      </td>
+      <td><span class="dc-badge ${badgeClass}">${esc(statusLabel)}</span></td>
+      <td class="mono">${esc(cpuText)}</td>
+      <td class="mono">${esc(memText)}</td>
+      <td class="mono muted">${esc(uptimeText)}</td>
+      <td class="mono">${restartsText}</td>
+    </tr>`;
+  }).join("");
+}
+
+function setupDockerControls() {
+  document.querySelectorAll("#dockerFilterGroup .filter-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.dockerFilter = btn.dataset.dcFilter || "all";
+      document.querySelectorAll("#dockerFilterGroup .filter-pill").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      renderDockerContainers();
+    });
+  });
+  document.getElementById("dockerHostFilter")?.addEventListener("change", (e) => {
+    state.dockerHostFilter = e.target.value || "all";
+    renderDockerContainers();
+  });
+  document.getElementById("dockerSearch")?.addEventListener("input", () => renderDockerContainers());
+  document.getElementById("dockerRefreshBtn")?.addEventListener("click", () => loadDockerContainers(true));
+}
+
 // ---------- Init ----------
 
 document.addEventListener("DOMContentLoaded", async () => {
   setupNavigation();
   setupForms();
   setupYuccaControls();
+  setupDockerControls();
 
   document.querySelectorAll("#hdRangeGroup button").forEach((btn) => {
     btn.addEventListener("click", () => {

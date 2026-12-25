@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zabbix Monitor — Панель мониторинга</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225f" />
 </head>
 <body>
 <div class="app-shell">
@@ -30,6 +30,14 @@
             <rect x="3" y="14" width="7" height="7" rx="1.5"/>
           </svg>
           <span>Дашборд</span>
+        </button>
+        <button class="nav-tab" data-tab="containers" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+            <line x1="12" y1="22.08" x2="12" y2="12"/>
+          </svg>
+          <span>Контейнеры</span>
         </button>
         <button class="nav-tab" data-tab="settings" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -203,6 +211,65 @@
             </thead>
             <tbody id="triggersTableBody">
               <tr><td colspan="4" class="empty-cell">Активных триггеров нет</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== CONTAINERS TAB ==================== -->
+    <section id="tab-containers" class="tab-panel">
+      <div class="docker-kpis">
+        <div class="docker-kpi">
+          <span class="docker-kpi-label">Всего контейнеров</span>
+          <strong class="docker-kpi-val" id="dcTotal">0</strong>
+        </div>
+        <div class="docker-kpi is-ok">
+          <span class="docker-kpi-label">Работают</span>
+          <strong class="docker-kpi-val" id="dcRunning">0</strong>
+        </div>
+        <div class="docker-kpi is-down">
+          <span class="docker-kpi-label">Остановлены</span>
+          <strong class="docker-kpi-val" id="dcStopped">0</strong>
+        </div>
+        <div class="docker-kpi is-warn">
+          <span class="docker-kpi-label">С рестартами / OOM</span>
+          <strong class="docker-kpi-val" id="dcRestarts">0</strong>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header docker-toolbar">
+          <div class="docker-toolbar-left">
+            <h2 class="card-title">Docker-контейнеры</h2>
+            <div class="filter-pills" id="dockerFilterGroup" role="group" aria-label="Фильтр контейнеров">
+              <button type="button" class="filter-pill active" data-dc-filter="all" aria-pressed="true">Все</button>
+              <button type="button" class="filter-pill" data-dc-filter="running" aria-pressed="false">Работают</button>
+              <button type="button" class="filter-pill" data-dc-filter="stopped" aria-pressed="false">Остановлены</button>
+              <button type="button" class="filter-pill" data-dc-filter="restarts" aria-pressed="false">Рестарты</button>
+            </div>
+          </div>
+          <div class="docker-toolbar-right">
+            <select id="dockerHostFilter" class="docker-select hidden" aria-label="Фильтр по хосту"></select>
+            <input type="search" id="dockerSearch" class="search-input" placeholder="Поиск по имени или образу…" aria-label="Поиск контейнеров" />
+            <button type="button" class="btn btn-secondary btn-sm" id="dockerRefreshBtn">Обновить</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table docker-table">
+            <thead>
+              <tr>
+                <th>Контейнер</th>
+                <th>Хост</th>
+                <th>Статус</th>
+                <th>CPU</th>
+                <th>RAM</th>
+                <th>Uptime</th>
+                <th>Рестарты</th>
+              </tr>
+            </thead>
+            <tbody id="dockerTableBody">
+              <tr><td colspan="7" class="empty-cell">Загрузка контейнеров…</td></tr>
             </tbody>
           </table>
         </div>
@@ -783,6 +850,6 @@
     <div id="cmdResults" class="cmd-results" role="listbox"></div>
   </dialog>
 
-  <script src="/static/app.js?v=20261225e"></script>
+  <script src="/static/app.js?v=20261225f"></script>
 </body>
 </html>

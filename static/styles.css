@@ -2163,3 +2163,128 @@ dialog.modal-dialog.cmd-palette {
 .yucca-details summary:hover {
   color: var(--text);
 }
+
+/* Docker Containers Tab */
+.docker-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.docker-kpi {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.docker-kpi-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.docker-kpi-val {
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.docker-kpi.is-ok .docker-kpi-val { color: var(--green, #22c55e); }
+.docker-kpi.is-down .docker-kpi-val { color: var(--red, #ef4444); }
+.docker-kpi.is-warn .docker-kpi-val { color: var(--amber, #f59e0b); }
+
+.docker-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.docker-toolbar-left,
+.docker-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.docker-select {
+  background: var(--bg-input, var(--bg-card));
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.dc-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dc-image {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.dc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dc-badge-ok {
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+}
+
+.dc-badge-down {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+
+.dc-badge-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+[data-theme="light"] .dc-badge-ok { color: #15803d; }
+[data-theme="light"] .dc-badge-down { color: #b91c1c; }
+[data-theme="light"] .dc-badge-warn { color: #b45309; }
+
+.dc-restart-warn {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  color: var(--accent, #60a5fa);
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+  text-decoration: none;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 760px) {
+  .docker-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

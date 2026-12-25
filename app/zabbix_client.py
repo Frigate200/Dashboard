@@ -916,6 +916,176 @@ def _extract_snmp_mount(item_name: str, key: str) -> str:
     return _extract_mount(key)
 
 
+def _extract_docker_name(key: str) -> str:
+    """Extract container name from Zabbix key like docker.container_info.state.status["/collabora"]."""
+    m = re.search(r'\["?/?([^"\]]+)"?\]', key or "")
+    if m:
+        return m.group(1).strip().lstrip("/")
+    return ""
+
+
+async def _fetch_docker_containers_impl(client: "ZabbixClient") -> Dict[str, Any]:
+    items = await client.call(
+        "item.get",
+        {
+            "output": ["hostid", "key_", "name", "lastvalue", "units", "lastclock"],
+            "search": {"key_": "docker.container_"},
+            "filter": {"status": "0", "state": "0"},
+        },
+    ) or []
+
+    host_ids = sorted({str(it["hostid"]) for it in items if it.get("hostid")})
+    hosts_meta: Dict[str, Dict[str, Any]] = {}
+    if host_ids:
+        raw_hosts = await client.call(
+            "host.get",
+            {
+                "output": ["hostid", "host", "name"],
+                "hostids": host_ids,
+                "selectInterfaces": ["ip", "dns", "main"],
+            },
+        ) or []
+        for h in raw_hosts:
+            hid = str(h["hostid"])
+            ifaces = h.get("interfaces") or []
+            primary = next((i for i in ifaces if str(i.get("main")) == "1"), ifaces[0] if ifaces else {})
+            hosts_meta[hid] = {
+                "hostid": hid,
+                "name": h.get("name") or h.get("host", hid),
+                "ip": primary.get("ip") or primary.get("dns") or "",
+            }
+
+    now = int(time.time())
+    cmap: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    def _get(hid: str, cname: str) -> Dict[str, Any]:
+        k = (hid, cname)
+        if k not in cmap:
+            hm = hosts_meta.get(hid, {"hostid": hid, "name": hid, "ip": ""})
+            cmap[k] = {
+                "hostid": hid,
+                "host_name": hm["name"],
+                "host_ip": hm["ip"],
+                "name": cname,
+                "image": "",
+                "status": "unknown",
+                "running": None,
+                "restarting": False,
+                "paused": False,
+                "dead": False,
+                "oom_killed": False,
+                "exit_code": None,
+                "error": "",
+                "restart_count": 0,
+                "started_at": None,
+                "finished_at": None,
+                "uptime_sec": None,
+                "cpu_pct": None,
+                "memory_bytes": None,
+                "lastclock": 0,
+            }
+        return cmap[k]
+
+    for it in items:
+        key = it.get("key_") or ""
+        cname = _extract_docker_name(key)
+        if not cname:
+            continue
+        hid = str(it.get("hostid") or "")
+        raw_val = it.get("lastvalue")
+        val = _safe_float(raw_val)
+        c = _get(hid, cname)
+        lc = int(it.get("lastclock") or 0)
+        if lc > c["lastclock"]:
+            c["lastclock"] = lc
+
+        if key.startswith("docker.container_info.image["):
+            c["image"] = str(raw_val or "").strip()
+        elif key.startswith("docker.container_info.state.status["):
+            if raw_val:
+                c["status"] = str(raw_val).strip().lower()
+        elif key.startswith("docker.container_info.state.running["):
+            if val is not None:
+                c["running"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.restarting["):
+            if val is not None:
+                c["restarting"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.paused["):
+            if val is not None:
+                c["paused"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.dead["):
+            if val is not None:
+                c["dead"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.oomkilled["):
+            if val is not None:
+                c["oom_killed"] = int(val) == 1
+        elif key.startswith("docker.container_info.state.exitcode["):
+            if val is not None:
+                c["exit_code"] = int(val)
+        elif key.startswith("docker.container_info.state.error["):
+            c["error"] = str(raw_val or "").strip()
+        elif key.startswith("docker.container_info.restart_count["):
+            if val is not None:
+                c["restart_count"] = int(val)
+        elif key.startswith("docker.container_info.started["):
+            if val is not None and val > 946684800:  # after year 2000 (ignores Go zero time)
+                c["started_at"] = int(val)
+        elif key.startswith("docker.container_info.finished["):
+            if val is not None and val > 946684800:
+                c["finished_at"] = int(val)
+        elif key.startswith("docker.container_stats.cpu_pct_usage["):
+            if val is not None:
+                c["cpu_pct"] = round(max(0.0, val), 2)
+        elif key.startswith("docker.container_stats.memory.usage["):
+            if val is not None:
+                c["memory_bytes"] = max(0.0, val)
+
+    containers = []
+    for c in cmap.values():
+        if c["status"] == "unknown" and c["running"] is not None:
+            c["status"] = "running" if c["running"] else "exited"
+        if c["running"] is None:
+            c["running"] = c["status"] == "running"
+        if c["running"] and c["started_at"]:
+            c["uptime_sec"] = max(0, now - c["started_at"])
+        containers.append(c)
+
+    def _sort_key(x: Dict[str, Any]) -> Tuple[int, str, str]:
+        if x["oom_killed"] or x["dead"]:
+            rank = 0
+        elif x["restarting"]:
+            rank = 1
+        elif not x["running"]:
+            rank = 2
+        elif x["paused"]:
+            rank = 3
+        else:
+            rank = 4
+        return (rank, x["host_name"].lower(), x["name"].lower())
+
+    containers.sort(key=_sort_key)
+
+    total = len(containers)
+    running = sum(1 for c in containers if c["running"] and not c["paused"] and not c["restarting"])
+    stopped = sum(1 for c in containers if not c["running"])
+    restarting = sum(1 for c in containers if c["restarting"] or c["restart_count"] > 0)
+    oom = sum(1 for c in containers if c["oom_killed"])
+
+    return {
+        "updated_at": now,
+        "summary": {
+            "total": total,
+            "running": running,
+            "stopped": stopped,
+            "restarting": restarting,
+            "oom_killed": oom,
+            "hosts_count": len(hosts_meta),
+        },
+        "hosts": sorted(hosts_meta.values(), key=lambda x: x["name"].lower()),
+        "containers": containers,
+    }
+
+
 def _safe_float(val: Any) -> Optional[float]:
     try:
         if val is None or val == "":

@@ -14,7 +14,7 @@ from app import config, db
 from app.alert_engine import AlertEngine
 from app.telegram_client import TelegramClient, TelegramError
 from app.yucca_monitor import YuccaMonitor, import_directory_payload
-from app.zabbix_client import ZabbixClient, ZabbixError
+from app.zabbix_client import ZabbixClient, ZabbixError, _fetch_docker_containers_impl
 
 logging.basicConfig(
     level=logging.INFO,
@@ -381,6 +381,38 @@ async def create_mute(payload: MutePayload):
 async def remove_mute(mute_id: int):
     deleted = db.delete_mute(mute_id)
     return {"ok": deleted}
+
+
+# ---------- Docker Containers ----------
+
+_docker_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+@app.get("/api/docker/containers")
+async def get_docker_containers(refresh: bool = Query(default=False)):
+    import time as _time
+    settings = db.get_raw_settings()
+    zbx_url = (settings.get("zabbix_url") or "").strip()
+    zbx_token = (settings.get("zabbix_api_token") or "").strip()
+    if not zbx_url or not zbx_token:
+        raise HTTPException(status_code=400, detail="Zabbix не настроен")
+    ttl = max(5, int(settings.get("cache_ttl_seconds") or 30))
+    now = _time.monotonic()
+    if not refresh and _docker_cache["data"] is not None and (now - _docker_cache["ts"]) < ttl:
+        return _docker_cache["data"]
+    client = ZabbixClient(
+        url=zbx_url,
+        api_token=zbx_token,
+        auth_mode=settings.get("zabbix_auth_mode", "bearer"),
+        verify_ssl=bool(settings.get("verify_ssl", True)),
+    )
+    try:
+        data = await _fetch_docker_containers_impl(client)
+        _docker_cache["ts"] = now
+        _docker_cache["data"] = data
+        return data
+    except ZabbixError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------- Yucca Video Monitoring ----------
