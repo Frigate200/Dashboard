@@ -144,9 +144,14 @@ class ZabbixClient:
                         "vm.memory.size[pavailable]",
                         "vfs.fs.size",
                         "vfs.fs.dependent.size",
+                        "vfs.fs.pused",
+                        "vfs.fs.total",
+                        "vfs.fs.used",
                         "agent.ping",
+                        "icmpping",
                         "system.uptime",
                         "system.uname",
+                        "system.descr",
                     ]
                 },
                 "searchByAny": True,
@@ -198,7 +203,7 @@ class ZabbixClient:
             val = _safe_float(item.get("lastvalue"))
             m = metrics_by_host[hid]
 
-            if key == "system.uname":
+            if key == "system.uname" or key.startswith("system.descr["):
                 raw_u = item.get("lastvalue")
                 if raw_u:
                     m["uname"] = str(raw_u)
@@ -206,9 +211,9 @@ class ZabbixClient:
             if val is None:
                 continue
 
-            if key == "agent.ping":
+            if key == "agent.ping" or key == "icmpping":
                 m["agent_ping"] = int(val)
-            elif key == "system.uptime":
+            elif key == "system.uptime" or key.startswith("system.uptime["):
                 m["uptime_sec"] = int(val)
             elif key.startswith("system.cpu.util") and ("idle" in key):
                 idle_cpu = max(0.0, min(100.0, 100.0 - val))
@@ -237,6 +242,15 @@ class ZabbixClient:
                     disk["used_bytes"] = max(0.0, val)
                 elif ",total]" in key:
                     disk["total_bytes"] = max(0.0, val)
+            elif key.startswith("vfs.fs.pused[") or key.startswith("vfs.fs.total[") or key.startswith("vfs.fs.used["):
+                mount = _extract_snmp_mount(item.get("name") or "", key)
+                disk = _get_disk(m, mount, key, item.get("name") or mount)
+                if key.startswith("vfs.fs.pused["):
+                    disk["used_pct"] = round(max(0.0, min(100.0, val)), 1)
+                elif key.startswith("vfs.fs.total["):
+                    disk["total_bytes"] = max(0.0, val)
+                elif key.startswith("vfs.fs.used["):
+                    disk["used_bytes"] = max(0.0, val)
 
         hosts_out: List[Dict[str, Any]] = []
         hosts_map: Dict[str, Dict[str, Any]] = {}
@@ -408,17 +422,18 @@ class ZabbixClient:
             raw_val = item.get("lastvalue")
             val = _safe_float(raw_val)
 
-            if key == "agent.ping" and val is not None:
-                summary["agent_ping"] = int(val)
+            if key == "agent.ping" or key == "icmpping":
+                if val is not None:
+                    summary["agent_ping"] = int(val)
             elif key == "agent.version" and raw_val:
                 summary["agent_version"] = str(raw_val)
             elif key in ("system.sw.os", "system.sw.os[full]", "system.sw.os[name]") and raw_val and not summary["os"]:
                 summary["os"] = str(raw_val)
-            elif key == "system.uname" and raw_val:
+            elif (key == "system.uname" or key.startswith("system.descr[")) and raw_val and not summary["uname"]:
                 summary["uname"] = str(raw_val)
-            elif key in ("system.hostname", "agent.hostname") and raw_val and not summary["hostname"]:
+            elif key in ("system.hostname", "agent.hostname", "system.name") and raw_val and not summary["hostname"]:
                 summary["hostname"] = str(raw_val)
-            elif key == "system.uptime" and val is not None:
+            elif (key == "system.uptime" or key.startswith("system.uptime[")) and val is not None:
                 summary["uptime_sec"] = int(val)
             elif key.startswith("system.cpu.util"):
                 if val is not None:
@@ -489,6 +504,25 @@ class ZabbixClient:
                         d["used_bytes"] = max(0.0, val)
                     elif ",total]" in key:
                         d["total_bytes"] = max(0.0, val)
+            elif (key.startswith("vfs.fs.pused[") or key.startswith("vfs.fs.total[") or key.startswith("vfs.fs.used[")) and val is not None:
+                mount = _extract_snmp_mount(item.get("name") or "", key)
+                if mount not in disks_map:
+                    disks_map[mount] = {
+                        "mount": mount,
+                        "used_pct": None,
+                        "used_bytes": None,
+                        "free_bytes": None,
+                        "total_bytes": None,
+                        "name": item.get("name") or mount,
+                    }
+                d = disks_map[mount]
+                if key.startswith("vfs.fs.pused["):
+                    d["used_pct"] = round(max(0.0, min(100.0, val)), 1)
+                    disk_space_chart_items[mount] = {"item": item, "mode": "used_pct"}
+                elif key.startswith("vfs.fs.total["):
+                    d["total_bytes"] = max(0.0, val)
+                elif key.startswith("vfs.fs.used["):
+                    d["used_bytes"] = max(0.0, val)
             elif key.startswith("vfs.dev.") and val is not None:
                 dev = _extract_mount(key)
                 dio = _get_disk_io(dev)
@@ -858,11 +892,22 @@ def _detect_os_type(name: str, groups: List[str], uname: str) -> str:
     blob = " ".join([name, uname, *groups]).lower()
     if "mikrotik" in blob or "microtik" in blob or "routeros" in blob:
         return "router"
+    if "qnap" in blob or "ts-" in blob or "nas" in blob or "synology" in blob:
+        return "server"
     if "windows" in blob or "win32" in blob or "win64" in blob:
         return "windows"
     if "linux" in blob or "ubuntu" in blob or "debian" in blob or "centos" in blob or "proxmox" in blob or "pve" in blob:
         return "linux"
     return "server"
+
+
+def _extract_snmp_mount(item_name: str, key: str) -> str:
+    """Extract mount point from SNMP item name like '/share/MD0_DATA: Space utilization'."""
+    if ":" in item_name:
+        prefix = item_name.split(":", 1)[0].strip()
+        if prefix:
+            return prefix
+    return _extract_mount(key)
 
 
 def _safe_float(val: Any) -> Optional[float]:
