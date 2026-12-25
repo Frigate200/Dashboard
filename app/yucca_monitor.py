@@ -262,6 +262,7 @@ class YuccaMonitor:
 
             cams_out: List[Dict[str, Any]] = []
             new_down_candidates: List[Dict[str, Any]] = []
+            new_stale_candidates: List[Dict[str, Any]] = []
             notifications: List[Tuple[str, str, Dict[str, Any], Optional[int]]] = []
 
             now_dt = datetime.now(timezone.utc)
@@ -340,11 +341,9 @@ class YuccaMonitor:
                             reason=f"Нет свежих данных > {stale_seconds}s",
                             archive_hours=cam.get("archive_hours"),
                         )
-                        msg = _fmt_cam_stale(host_name, cam, stale_seconds, now_local_str)
-                        notifications.append(("ALERT", msg, cam, int(inc["id"])))
+                        new_stale_candidates.append({"cam": cam, "incident": inc})
                     elif _should_remind(active_stale.get("last_notified_at"), now_dt, reminder_sec):
-                        msg = _fmt_cam_stale(host_name, cam, stale_seconds, now_local_str)
-                        notifications.append(("ALERT", msg, cam, int(active_stale["id"])))
+                        new_stale_candidates.append({"cam": cam, "incident": active_stale})
                 elif active_stale:
                     db.yucca_resolve_incident(int(active_stale["id"]))
                     downtime_min = _duration_minutes(active_stale.get("started_at"), now_dt)
@@ -393,6 +392,18 @@ class YuccaMonitor:
             else:
                 for x in new_down_candidates:
                     msg = _fmt_cam_down(host_name, x["cam"], now_local_str)
+                    notifications.append(("ALERT", msg, x["cam"], int(x["incident"]["id"])))
+
+            # Handle burst aggregation for STALE cameras (e.g. collector stopped)
+            if len(new_stale_candidates) >= burst_threshold:
+                stale_msg = _fmt_burst_stale(host_name, [x["cam"] for x in new_stale_candidates], stale_seconds, now_local_str)
+                ok = await self._send_tg(settings, stale_msg, "burst_stale", "Массовый STALE камер")
+                if ok:
+                    for x in new_stale_candidates:
+                        db.yucca_update_incident_notified(int(x["incident"]["id"]), now_iso)
+            else:
+                for x in new_stale_candidates:
+                    msg = _fmt_cam_stale(host_name, x["cam"], stale_seconds, now_local_str)
                     notifications.append(("ALERT", msg, x["cam"], int(x["incident"]["id"])))
 
             # Dispatch queued individual alerts/recoveries
@@ -688,6 +699,15 @@ def _fmt_cam_archive_low(host: str, cam: Dict[str, Any], threshold_h: float, ts_
         f"🟡 <b>Низкая глубина архива — {e(host)}</b>",
         f"Камера: <b>{e(cam['cam_name'])}</b> (ID: <code>{e(cam['cam_id'])}</code>)",
         f"Архив: <code>{cam['archive_hours']:.1f} ч</code> (порог: <code>{threshold_h:.1f} ч</code>)",
+        f"Время: {ts_str}",
+    ])
+
+
+def _fmt_burst_stale(host: str, cams: List[Dict[str, Any]], stale_seconds: int, ts_str: str) -> str:
+    e = html.escape
+    return "\n".join([
+        f"🟠 <b>Нет свежих данных с камер ({len(cams)} шт., STALE) — {e(host)}</b>",
+        f"Причина: данные не обновлялись &gt; {stale_seconds} сек (проверьте сборщик <code>yucca-to-zabbix.py</code>)",
         f"Время: {ts_str}",
     ])
 
