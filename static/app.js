@@ -2836,7 +2836,10 @@ async function openSiteHistory(siteId, hours = null) {
   openDialog("siteHistoryModal");
 
   try {
-    const data = await api(`/api/sites/${siteId}/history?hours=${state.activeSiteHistoryHours}`);
+    const [data, an] = await Promise.all([
+      api(`/api/sites/${siteId}/history?hours=${state.activeSiteHistoryHours}`),
+      api(`/api/sites/${siteId}/analytics?days=7`),
+    ]);
     const s = data.site || {};
     document.getElementById("shTitle").textContent = s.name || "Сайт";
     document.getElementById("shMeta").innerHTML = `
@@ -2844,10 +2847,59 @@ async function openSiteHistory(siteId, hours = null) {
       ${data.uptime_pct !== null ? `<span class="meta-chip">Uptime: <strong>${data.uptime_pct}%</strong> (${data.checks} пров.)</span>` : ""}
     `;
     const chart = buildLineChartSvg(data.points || [], " ms", "#60a5fa", false);
+    const origin = location.origin;
+    const snippet = `<script defer src="${origin}/t.js" data-site="${s.id}"></script>`;
+    const pagesHtml = (an.top_pages || []).length
+      ? an.top_pages.map((p) => `<div class="dc-kv"><span class="dc-kv-k mono">${esc(p.path)}</span><span class="dc-kv-v mono">${p.count}</span></div>`).join("")
+      : '<div class="muted" style="font-size:12.5px">Пока нет данных — вставьте скрипт ниже на сайт</div>';
+    const refsHtml = (an.top_referrers || []).length
+      ? an.top_referrers.map((r) => `<div class="dc-kv"><span class="dc-kv-k mono">${esc(r.referrer)}</span><span class="dc-kv-v mono">${r.count}</span></div>`).join("")
+      : '<div class="muted" style="font-size:12.5px">Прямые заходы / пока нет данных</div>';
+    const dev = an.devices || { desktop: 0, mobile: 0 };
+
     bodyEl.innerHTML = `
+      <div class="hd-kpi-grid">
+        <div class="hd-kpi">
+          <span class="hd-kpi-label">Онлайн (5 мин)</span>
+          <strong class="hd-kpi-val">${an.online_5m ?? 0}</strong>
+          <span class="hd-kpi-sub">активных</span>
+        </div>
+        <div class="hd-kpi">
+          <span class="hd-kpi-label">Сегодня</span>
+          <strong class="hd-kpi-val">${an.visitors_today ?? 0}</strong>
+          <span class="hd-kpi-sub">просмотров: ${an.views_today ?? 0}</span>
+        </div>
+        <div class="hd-kpi">
+          <span class="hd-kpi-label">За 7 дней</span>
+          <strong class="hd-kpi-val">${an.visitors_total ?? 0}</strong>
+          <span class="hd-kpi-sub">просмотров: ${an.views_total ?? 0}</span>
+        </div>
+        <div class="hd-kpi">
+          <span class="hd-kpi-label">Устройства</span>
+          <strong class="hd-kpi-val" style="font-size:18px">ПК ${dev.desktop ?? 0} / Моб ${dev.mobile ?? 0}</strong>
+          <span class="hd-kpi-sub">за 7 дней</span>
+        </div>
+      </div>
+
       <div class="hd-chart-card">
         <div class="hd-chart-head"><span>Время отклика (ms)</span></div>
         ${chart}
+      </div>
+
+      <div class="hd-charts-grid" style="margin-top:12px">
+        <div class="card" style="padding:12px 14px">
+          <div class="card-title" style="font-size:13px;margin-bottom:8px">Популярные страницы (7д)</div>
+          ${pagesHtml}
+        </div>
+        <div class="card" style="padding:12px 14px">
+          <div class="card-title" style="font-size:13px;margin-bottom:8px">Источники переходов (7д)</div>
+          ${refsHtml}
+        </div>
+      </div>
+
+      <div class="card" style="padding:12px 14px;margin-top:12px">
+        <div class="card-title" style="font-size:13px;margin-bottom:6px">Код счётчика посещаемости (вставьте перед &lt;/head&gt;)</div>
+        <code class="site-snippet" id="siteSnippetCode">${esc(snippet)}</code>
       </div>
     `;
   } catch (err) {

@@ -2425,3 +2425,18 @@ dialog.modal-dialog.cmd-palette {
 [data-theme="light"] .site-err {
   color: #b91c1c;
 }
+
+.site-snippet {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+
+[data-theme="light"] .site-snippet {
+  background: #f1f5f9;
+}

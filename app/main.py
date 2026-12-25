@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -59,7 +59,7 @@ app = FastAPI(
 
 @app.middleware("http")
 async def optional_basic_auth(request: Request, call_next):
-    if config.AUTH_ENABLED and request.url.path != "/api/health":
+    if config.AUTH_ENABLED and request.url.path not in ("/api/health", "/t.js", "/api/t"):
         auth_header = request.headers.get("Authorization", "")
         authorized = False
         if auth_header.startswith("Basic "):
@@ -532,6 +532,108 @@ async def get_site_history(site_id: int, hours: int = Query(default=24, ge=1, le
     ok_cnt = sum(1 for r in rows if r.get("ok"))
     uptime_pct = round((ok_cnt / len(rows)) * 100.0, 2) if rows else None
     return {"site": site, "points": points, "checks": len(rows), "uptime_pct": uptime_pct, "hours": hours}
+
+
+@app.get("/api/sites/{site_id}/analytics")
+async def get_site_analytics(site_id: int, days: int = Query(default=7, ge=1, le=30)):
+    site = db.get_site(site_id)
+    if not site:
+        raise HTTPException(status_code=404, detail="Сайт не найден")
+    return db.get_site_analytics(site_id, days=days)
+
+
+_TRACKER_JS = """(function(){
+  try {
+    var s = document.currentScript || document.querySelector('script[data-site]');
+    if (!s) return;
+    var id = s.getAttribute('data-site');
+    if (!id) return;
+    var base = new URL(s.src).origin;
+    var payload = JSON.stringify({
+      s: Number(id),
+      p: location.pathname || '/',
+      r: document.referrer || ''
+    });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(base + '/api/t', new Blob([payload], {type: 'application/json'}));
+    } else {
+      fetch(base + '/api/t', {method:'POST', headers:{'Content-Type':'application/json'}, body:payload, keepalive:true});
+    }
+  } catch(e) {}
+})();
+"""
+
+
+@app.get("/t.js")
+async def tracker_script():
+    return Response(
+        content=_TRACKER_JS,
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
+@app.options("/api/t")
+async def tracker_options():
+    return Response(
+        status_code=204,
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+        },
+    )
+
+
+@app.post("/api/t")
+async def tracker_collect(request: Request):
+    import hashlib
+    import time as _time
+    from urllib.parse import urlparse as _urlparse
+
+    try:
+        data = await request.json()
+    except Exception:
+        return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
+
+    try:
+        site_id = int(data.get("s") or 0)
+    except (TypeError, ValueError):
+        return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
+    if site_id <= 0 or not db.get_site(site_id):
+        return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
+
+    path = str(data.get("p") or "/").strip() or "/"
+    raw_ref = str(data.get("r") or "").strip()
+    ref_host = ""
+    if raw_ref:
+        try:
+            ref_host = (_urlparse(raw_ref).hostname or "").lower()
+        except Exception:
+            ref_host = ""
+
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    ip = xff or (request.client.host if request.client else "")
+    ua = (request.headers.get("user-agent") or "").lower()
+    device = "mobile" if any(k in ua for k in ("mobile", "android", "iphone", "ipad")) else "desktop"
+
+    now_ts = int(_time.time())
+    day = datetime.now().strftime("%Y-%m-%d")
+    visitor_hash = hashlib.sha256(f"{ip}|{ua}|{day}|{site_id}".encode("utf-8")).hexdigest()[:20]
+
+    db.record_site_pageview(
+        site_id,
+        ts=now_ts,
+        day=day,
+        visitor_hash=visitor_hash,
+        path=path,
+        referrer=ref_host,
+        device=device,
+    )
+    return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
 
 
 # ---------- Yucca Video Monitoring ----------

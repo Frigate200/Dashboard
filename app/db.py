@@ -204,6 +204,22 @@ def init_db() -> None:
 
                 CREATE INDEX IF NOT EXISTS idx_site_checks_site_time
                     ON site_checks (site_id, checked_at DESC);
+
+                CREATE TABLE IF NOT EXISTS site_pageviews (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    site_id INTEGER NOT NULL,
+                    ts INTEGER NOT NULL,
+                    day TEXT NOT NULL,
+                    visitor_hash TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    referrer TEXT NOT NULL DEFAULT '',
+                    device TEXT NOT NULL DEFAULT 'desktop'
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_site_pv_site_ts
+                    ON site_pageviews (site_id, ts DESC);
+                CREATE INDEX IF NOT EXISTS idx_site_pv_site_day
+                    ON site_pageviews (site_id, day);
                 """
             )
             defaults = get_env_defaults()
@@ -1246,3 +1262,80 @@ def get_site_history(site_id: int, hours: int = 24) -> List[Dict[str, Any]]:
         finally:
             conn.close()
     return [dict(r) for r in rows]
+
+
+def record_site_pageview(
+    site_id: int,
+    *,
+    ts: int,
+    day: str,
+    visitor_hash: str,
+    path: str,
+    referrer: str,
+    device: str,
+) -> None:
+    cutoff = ts - 30 * 86400
+    with _lock:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "INSERT INTO site_pageviews (site_id, ts, day, visitor_hash, path, referrer, device) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (int(site_id), int(ts), day, visitor_hash, path[:300], referrer[:300], device),
+            )
+            conn.execute("DELETE FROM site_pageviews WHERE ts < ?", (cutoff,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_site_analytics(site_id: int, days: int = 7) -> Dict[str, Any]:
+    import time as _time
+    from datetime import datetime as _dt
+    days = max(1, min(30, int(days or 7)))
+    now_ts = int(_time.time())
+    since_ts = now_ts - days * 86400
+    today = _dt.now().strftime("%Y-%m-%d")
+    online_since = now_ts - 300
+    with _lock:
+        conn = get_connection()
+        try:
+            online_5m = conn.execute(
+                "SELECT COUNT(DISTINCT visitor_hash) FROM site_pageviews WHERE site_id=? AND ts>=?",
+                (int(site_id), online_since),
+            ).fetchone()[0]
+            views_today, visitors_today = conn.execute(
+                "SELECT COUNT(*), COUNT(DISTINCT visitor_hash) FROM site_pageviews WHERE site_id=? AND day=?",
+                (int(site_id), today),
+            ).fetchone()
+            views_total, visitors_total = conn.execute(
+                "SELECT COUNT(*), COUNT(DISTINCT visitor_hash) FROM site_pageviews WHERE site_id=? AND ts>=?",
+                (int(site_id), since_ts),
+            ).fetchone()
+            top_pages = conn.execute(
+                "SELECT path, COUNT(*) AS cnt FROM site_pageviews WHERE site_id=? AND ts>=? GROUP BY path ORDER BY cnt DESC LIMIT 8",
+                (int(site_id), since_ts),
+            ).fetchall()
+            top_refs = conn.execute(
+                "SELECT referrer, COUNT(*) AS cnt FROM site_pageviews WHERE site_id=? AND ts>=? AND referrer != '' GROUP BY referrer ORDER BY cnt DESC LIMIT 8",
+                (int(site_id), since_ts),
+            ).fetchall()
+            dev_rows = conn.execute(
+                "SELECT device, COUNT(*) AS cnt FROM site_pageviews WHERE site_id=? AND ts>=? GROUP BY device",
+                (int(site_id), since_ts),
+            ).fetchall()
+        finally:
+            conn.close()
+    devices = {"desktop": 0, "mobile": 0}
+    for r in dev_rows:
+        devices[r[0] or "desktop"] = int(r[1])
+    return {
+        "days": days,
+        "online_5m": int(online_5m or 0),
+        "views_today": int(views_today or 0),
+        "visitors_today": int(visitors_today or 0),
+        "views_total": int(views_total or 0),
+        "visitors_total": int(visitors_total or 0),
+        "top_pages": [{"path": r[0], "count": int(r[1])} for r in top_pages],
+        "top_referrers": [{"referrer": r[0], "count": int(r[1])} for r in top_refs],
+        "devices": devices,
+    }
