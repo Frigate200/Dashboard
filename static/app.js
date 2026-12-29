@@ -2847,8 +2847,8 @@ async function openSiteHistory(siteId, hours = null) {
       ${data.uptime_pct !== null ? `<span class="meta-chip">Uptime: <strong>${data.uptime_pct}%</strong> (${data.checks} пров.)</span>` : ""}
     `;
     const chart = buildLineChartSvg(data.points || [], " ms", "#60a5fa", false);
-    const origin = location.origin;
-    const snippet = `<script defer src="${origin}/t.js" data-site="${s.id}"></script>`;
+    const trackerOrigin = "https://stats.it-kre.site";
+    const snippet = `<script defer src="${trackerOrigin}/t.js" data-site="${s.id}"></script>`;
     const pagesHtml = (an.top_pages || []).length
       ? an.top_pages.map((p) => `<div class="dc-kv"><span class="dc-kv-k mono">${esc(p.path)}</span><span class="dc-kv-v mono">${p.count}</span></div>`).join("")
       : '<div class="muted" style="font-size:12.5px">Пока нет данных — вставьте скрипт ниже на сайт</div>';
