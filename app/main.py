@@ -570,28 +570,36 @@ _TRACKER_JS = """(function(){
 """
 
 
+def _cors_headers(request: Request) -> Dict[str, str]:
+    origin = request.headers.get("origin") or ""
+    if origin:
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin",
+        }
+    return {"Access-Control-Allow-Origin": "*"}
+
+
 @app.get("/t.js")
 async def tracker_script():
     return Response(
         content=_TRACKER_JS,
         media_type="application/javascript",
         headers={
-            "Cache-Control": "public, max-age=300",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
             "Access-Control-Allow-Origin": "*",
         },
     )
 
 
 @app.options("/api/t")
-async def tracker_options():
-    return Response(
-        status_code=204,
-        headers={
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "POST, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type",
-        },
-    )
+async def tracker_options(request: Request):
+    headers = _cors_headers(request)
+    headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+    headers["Access-Control-Allow-Headers"] = "Content-Type"
+    headers["Access-Control-Max-Age"] = "86400"
+    return Response(status_code=204, headers=headers)
 
 
 @app.post("/api/t")
@@ -601,18 +609,19 @@ async def tracker_collect(request: Request):
     import time as _time
     from urllib.parse import urlparse as _urlparse
 
+    cors = _cors_headers(request)
     try:
         raw_body = await request.body()
         data = _json.loads(raw_body.decode("utf-8"))
     except Exception:
-        return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
+        return Response(status_code=204, headers=cors)
 
     try:
         site_id = int(data.get("s") or 0)
     except (TypeError, ValueError):
-        return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
+        return Response(status_code=204, headers=cors)
     if site_id <= 0 or not db.get_site(site_id):
-        return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
+        return Response(status_code=204, headers=cors)
 
     path = str(data.get("p") or "/").strip() or "/"
     raw_ref = str(data.get("r") or "").strip()
@@ -641,7 +650,7 @@ async def tracker_collect(request: Request):
         referrer=ref_host,
         device=device,
     )
-    return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
+    return Response(status_code=204, headers=cors)
 
 
 # ---------- Yucca Video Monitoring ----------
