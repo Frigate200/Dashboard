@@ -2440,3 +2440,58 @@ dialog.modal-dialog.cmd-palette {
 [data-theme="light"] .site-snippet {
   background: #f1f5f9;
 }
+
+.sa-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 110px;
+  padding: 10px 4px 0;
+}
+
+.sa-bar-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.sa-bar-col-sm {
+  gap: 2px;
+}
+
+.sa-bar-wrap {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+}
+
+.sa-bar {
+  width: 45%;
+  max-width: 14px;
+  border-radius: 4px 4px 0 0;
+  transition: height 0.25s ease;
+}
+
+.sa-bar-wrap-sm .sa-bar {
+  width: 100%;
+  max-width: 10px;
+}
+
+.sa-bar-views { background: #60a5fa; }
+.sa-bar-uniq { background: #34d399; }
+
+.sa-bar-lbl {
+  font-size: 10px;
+  color: var(--text-muted);
+  height: 13px;
+  line-height: 13px;
+  white-space: nowrap;
+}

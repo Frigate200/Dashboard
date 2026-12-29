@@ -1290,11 +1290,12 @@ def record_site_pageview(
 
 def get_site_analytics(site_id: int, days: int = 7) -> Dict[str, Any]:
     import time as _time
-    from datetime import datetime as _dt
+    from datetime import datetime as _dt, timedelta as _td
     days = max(1, min(30, int(days or 7)))
+    now_dt = _dt.now()
     now_ts = int(_time.time())
     since_ts = now_ts - days * 86400
-    today = _dt.now().strftime("%Y-%m-%d")
+    today = now_dt.strftime("%Y-%m-%d")
     online_since = now_ts - 300
     with _lock:
         conn = get_connection()
@@ -1311,12 +1312,20 @@ def get_site_analytics(site_id: int, days: int = 7) -> Dict[str, Any]:
                 "SELECT COUNT(*), COUNT(DISTINCT visitor_hash) FROM site_pageviews WHERE site_id=? AND ts>=?",
                 (int(site_id), since_ts),
             ).fetchone()
+            daily_rows = conn.execute(
+                "SELECT day, COUNT(*) AS views, COUNT(DISTINCT visitor_hash) AS visitors FROM site_pageviews WHERE site_id=? AND ts>=? GROUP BY day ORDER BY day ASC",
+                (int(site_id), since_ts),
+            ).fetchall()
+            today_ts_rows = conn.execute(
+                "SELECT ts FROM site_pageviews WHERE site_id=? AND day=?",
+                (int(site_id), today),
+            ).fetchall()
             top_pages = conn.execute(
-                "SELECT path, COUNT(*) AS cnt FROM site_pageviews WHERE site_id=? AND ts>=? GROUP BY path ORDER BY cnt DESC LIMIT 8",
+                "SELECT path, COUNT(*) AS cnt FROM site_pageviews WHERE site_id=? AND ts>=? GROUP BY path ORDER BY cnt DESC LIMIT 10",
                 (int(site_id), since_ts),
             ).fetchall()
             top_refs = conn.execute(
-                "SELECT referrer, COUNT(*) AS cnt FROM site_pageviews WHERE site_id=? AND ts>=? AND referrer != '' GROUP BY referrer ORDER BY cnt DESC LIMIT 8",
+                "SELECT referrer, COUNT(*) AS cnt FROM site_pageviews WHERE site_id=? AND ts>=? AND referrer != '' GROUP BY referrer ORDER BY cnt DESC LIMIT 10",
                 (int(site_id), since_ts),
             ).fetchall()
             dev_rows = conn.execute(
@@ -1325,6 +1334,20 @@ def get_site_analytics(site_id: int, days: int = 7) -> Dict[str, Any]:
             ).fetchall()
         finally:
             conn.close()
+
+    daily_map = {r[0]: (int(r[1]), int(r[2])) for r in daily_rows}
+    daily_series = []
+    for i in range(days - 1, -1, -1):
+        d_str = (now_dt - _td(days=i)).strftime("%Y-%m-%d")
+        v, u = daily_map.get(d_str, (0, 0))
+        daily_series.append({"day": d_str, "views": v, "visitors": u})
+
+    hour_counts = {h: 0 for h in range(24)}
+    for r in today_ts_rows:
+        hr = _dt.fromtimestamp(int(r[0])).hour
+        hour_counts[hr] = hour_counts.get(hr, 0) + 1
+    hourly_today = [{"hour": f"{h:02d}", "views": hour_counts[h]} for h in range(24)]
+
     devices = {"desktop": 0, "mobile": 0}
     for r in dev_rows:
         devices[r[0] or "desktop"] = int(r[1])
@@ -1335,6 +1358,8 @@ def get_site_analytics(site_id: int, days: int = 7) -> Dict[str, Any]:
         "visitors_today": int(visitors_today or 0),
         "views_total": int(views_total or 0),
         "visitors_total": int(visitors_total or 0),
+        "daily_series": daily_series,
+        "hourly_today": hourly_today,
         "top_pages": [{"path": r[0], "count": int(r[1])} for r in top_pages],
         "top_referrers": [{"referrer": r[0], "count": int(r[1])} for r in top_refs],
         "devices": devices,

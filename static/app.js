@@ -2859,6 +2859,36 @@ async function openSiteHistory(siteId, hours = null) {
       ? an.top_referrers.map((r) => `<div class="dc-kv"><span class="dc-kv-k mono">${esc(r.referrer)}</span><span class="dc-kv-v mono">${r.count}</span></div>`).join("")
       : '<div class="muted" style="font-size:12.5px">Прямые заходы / пока нет данных</div>';
     const dev = an.devices || { desktop: 0, mobile: 0 };
+    const devSum = Math.max(1, (dev.desktop || 0) + (dev.mobile || 0));
+    const deskPct = Math.round(((dev.desktop || 0) / devSum) * 100);
+    const mobPct = (dev.desktop || 0) + (dev.mobile || 0) ? 100 - deskPct : 0;
+
+    const daily = an.daily_series || [];
+    const maxDay = Math.max(1, ...daily.map((d) => d.views || 0));
+    const dailyBars = daily.map((d) => {
+      const hV = Math.round(((d.views || 0) / maxDay) * 100);
+      const hU = Math.round(((d.visitors || 0) / maxDay) * 100);
+      const lbl = (d.day || "").slice(5);
+      return `<div class="sa-bar-col" title="${esc(d.day)}: просмотры ${d.views}, уник. ${d.visitors}">
+        <div class="sa-bar-wrap">
+          <div class="sa-bar sa-bar-views" style="height:${Math.max(d.views ? 6 : 0, hV)}%"></div>
+          <div class="sa-bar sa-bar-uniq" style="height:${Math.max(d.visitors ? 6 : 0, hU)}%"></div>
+        </div>
+        <span class="sa-bar-lbl">${esc(lbl)}</span>
+      </div>`;
+    }).join("");
+
+    const hourly = an.hourly_today || [];
+    const maxHr = Math.max(1, ...hourly.map((h) => h.views || 0));
+    const hourlyBars = hourly.map((h) => {
+      const ht = Math.round(((h.views || 0) / maxHr) * 100);
+      return `<div class="sa-bar-col sa-bar-col-sm" title="${esc(h.hour)}:00 — ${h.views} просмотров">
+        <div class="sa-bar-wrap sa-bar-wrap-sm">
+          <div class="sa-bar sa-bar-uniq" style="height:${Math.max(h.views ? 8 : 0, ht)}%"></div>
+        </div>
+        <span class="sa-bar-lbl">${Number(h.hour) % 3 === 0 ? esc(h.hour) : ""}</span>
+      </div>`;
+    }).join("");
 
     bodyEl.innerHTML = `
       <div class="hd-kpi-grid">
@@ -2879,12 +2909,23 @@ async function openSiteHistory(siteId, hours = null) {
         </div>
         <div class="hd-kpi">
           <span class="hd-kpi-label">Устройства</span>
-          <strong class="hd-kpi-val" style="font-size:18px">ПК ${dev.desktop ?? 0} / Моб ${dev.mobile ?? 0}</strong>
-          <span class="hd-kpi-sub">за 7 дней</span>
+          <strong class="hd-kpi-val" style="font-size:18px">ПК ${deskPct}% / Моб ${mobPct}%</strong>
+          <span class="hd-kpi-sub">${dev.desktop ?? 0} / ${dev.mobile ?? 0} просмотров</span>
         </div>
       </div>
 
-      <div class="hd-chart-card">
+      <div class="hd-charts-grid">
+        <div class="hd-chart-card">
+          <div class="hd-chart-head"><span>Посещения по дням (7д)</span><span class="muted" style="font-size:11px">синий — просмотры · зелёный — уник.</span></div>
+          <div class="sa-bars">${dailyBars}</div>
+        </div>
+        <div class="hd-chart-card">
+          <div class="hd-chart-head"><span>Активность по часам (сегодня)</span></div>
+          <div class="sa-bars">${hourlyBars}</div>
+        </div>
+      </div>
+
+      <div class="hd-chart-card" style="margin-top:12px">
         <div class="hd-chart-head"><span>Время отклика (ms)</span></div>
         ${chart}
       </div>
