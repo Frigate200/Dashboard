@@ -788,6 +788,8 @@ async function loadSettings() {
     document.getElementById("panel_poll_interval").value = s.poll_interval_seconds ?? 60;
     document.getElementById("panel_theme").value = s.theme || "dark";
     document.getElementById("panel_units").value = s.units || "binary";
+    const trackerUrlEl = document.getElementById("panel_tracker_base_url");
+    if (trackerUrlEl) trackerUrlEl.value = s.tracker_base_url || "https://stats.it-kre.site";
   } catch (err) {
     toast(`Ошибка загрузки настроек: ${err.message}`, "error");
   }
@@ -944,6 +946,7 @@ function setupForms() {
       poll_interval_seconds: Number(document.getElementById("panel_poll_interval").value),
       theme: document.getElementById("panel_theme").value,
       units: document.getElementById("panel_units").value,
+      tracker_base_url: (document.getElementById("panel_tracker_base_url")?.value || "").trim().replace(/\/+$/, ""),
     }, "Настройки панели сохранены");
   });
 
@@ -2847,7 +2850,7 @@ async function openSiteHistory(siteId, hours = null) {
       ${data.uptime_pct !== null ? `<span class="meta-chip">Uptime: <strong>${data.uptime_pct}%</strong> (${data.checks} пров.)</span>` : ""}
     `;
     const chart = buildLineChartSvg(data.points || [], " ms", "#60a5fa", false);
-    const trackerOrigin = "https://stats.it-kre.site";
+    const trackerOrigin = ((state.settings && state.settings.tracker_base_url) || "https://stats.it-kre.site").replace(/\/+$/, "");
     const snippet = `<script defer src="${trackerOrigin}/t.js" data-site="${s.id}"></script>`;
     const pagesHtml = (an.top_pages || []).length
       ? an.top_pages.map((p) => `<div class="dc-kv"><span class="dc-kv-k mono">${esc(p.path)}</span><span class="dc-kv-v mono">${p.count}</span></div>`).join("")

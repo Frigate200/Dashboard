@@ -39,6 +39,7 @@ def get_env_defaults() -> dict:
         "poll_interval_seconds": _int_env("POLL_INTERVAL_SECONDS", 60, min_val=10, max_val=3600),
         "theme": os.getenv("PANEL_THEME", "dark").strip() or "dark",
         "units": os.getenv("PANEL_UNITS", "binary").strip() or "binary",
+        "tracker_base_url": (os.getenv("TRACKER_BASE_URL", "https://stats.it-kre.site").strip().rstrip("/")),
         # Alert rules & thresholds
         "cpu_warn": _float_env("ALERT_CPU_WARN", 80.0),
         "cpu_crit": _float_env("ALERT_CPU_CRIT", 95.0),
