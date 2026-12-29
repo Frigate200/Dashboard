@@ -251,6 +251,10 @@ class AlertEngine:
                 continue
 
     async def poll_once(self, evaluate_alerts: bool = True) -> None:
+        settings: Dict[str, Any] = {}
+        snap: Optional[Dict[str, Any]] = None
+        client: Optional[ZabbixClient] = None
+
         async with self._lock:
             settings = db.get_raw_settings()
             zbx_url = (settings.get("zabbix_url") or "").strip()
@@ -299,15 +303,16 @@ class AlertEngine:
                 logger.warning("Zabbix fetch error: %s", exc)
                 return
 
-            if evaluate_alerts:
-                docker_snap = None
-                try:
-                    docker_snap = await _fetch_docker_containers_impl(client)
-                    self._last_docker_snapshot = docker_snap
-                except Exception as exc:
-                    logger.debug("Docker poll skipped: %s", exc)
-                await self._evaluate_and_notify(settings, snap.get("hosts", []), snap.get("triggers", []), docker_snap=docker_snap)
-                await self._maybe_send_morning_digest(settings)
+        # Release lock before slow Docker/Telegram network calls so /api/dashboard never blocks
+        if evaluate_alerts and snap is not None and client is not None:
+            docker_snap = None
+            try:
+                docker_snap = await _fetch_docker_containers_impl(client)
+                self._last_docker_snapshot = docker_snap
+            except Exception as exc:
+                logger.debug("Docker poll skipped: %s", exc)
+            await self._evaluate_and_notify(settings, snap.get("hosts", []), snap.get("triggers", []), docker_snap=docker_snap)
+            await self._maybe_send_morning_digest(settings)
 
     async def _handle_telegram_callback(self, tg_client: TelegramClient, cb: Dict[str, Any]) -> None:
         cb_id = str(cb.get("id") or "")
