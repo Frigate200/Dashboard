@@ -554,10 +554,16 @@ _TRACKER_JS = """(function(){
       p: location.pathname || '/',
       r: document.referrer || ''
     });
-    if (navigator.sendBeacon) {
-      navigator.sendBeacon(base + '/api/t', new Blob([payload], {type: 'application/json'}));
-    } else {
-      fetch(base + '/api/t', {method:'POST', headers:{'Content-Type':'application/json'}, body:payload, keepalive:true});
+    if (window.fetch) {
+      fetch(base + '/api/t', {
+        method: 'POST',
+        body: payload,
+        mode: 'cors',
+        credentials: 'omit',
+        keepalive: true
+      }).catch(function(){});
+    } else if (navigator.sendBeacon) {
+      navigator.sendBeacon(base + '/api/t', payload);
     }
   } catch(e) {}
 })();
@@ -570,7 +576,7 @@ async def tracker_script():
         content=_TRACKER_JS,
         media_type="application/javascript",
         headers={
-            "Cache-Control": "public, max-age=3600",
+            "Cache-Control": "public, max-age=300",
             "Access-Control-Allow-Origin": "*",
         },
     )
@@ -591,11 +597,13 @@ async def tracker_options():
 @app.post("/api/t")
 async def tracker_collect(request: Request):
     import hashlib
+    import json as _json
     import time as _time
     from urllib.parse import urlparse as _urlparse
 
     try:
-        data = await request.json()
+        raw_body = await request.body()
+        data = _json.loads(raw_body.decode("utf-8"))
     except Exception:
         return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
 
